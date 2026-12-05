@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -20,6 +20,7 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <mutex>
 #include <string>
 
 #include "ControlInterface.h"
@@ -42,13 +43,14 @@ namespace Hardware
 			inline HardwareHandler(const HardwareParams* params)
 			:	ControlInterface(ControlTypeHardware),
 				instance(nullptr),
-				params(nullptr)
+				params(*params)
 			{
-				Init(params);
+				Init();
 			}
 
 			inline ~HardwareHandler()
 			{
+				std::lock_guard<std::mutex> guard(handlerMutex);
 				Close();
 			}
 
@@ -63,8 +65,10 @@ namespace Hardware
 
 			inline void ReInit(const HardwareParams* params) override
 			{
+				std::lock_guard<std::mutex> guard(handlerMutex);
 				Close();
-				Init(params);
+				this->params = *params;
+				Init();
 				Start();
 			}
 
@@ -72,7 +76,7 @@ namespace Hardware
 
 			inline ControlID GetControlID() const
 			{
-				return params->GetControlID();
+				return params.GetControlID();
 			}
 
 			const std::string& GetName() const override;
@@ -86,27 +90,51 @@ namespace Hardware
 			void Booster(const ControlType controlType, BoosterState status) override;
 			Hardware::Capabilities GetCapabilities() const override;
 
+			void LocoBaseSpeed(const ControlType controlType,
+				const ControlID controlID,
+				const LocoID locoID,
+				const LocoType locoType,
+				const Protocol protocol,
+				const Address address,
+				const Address serverAddress,
+				const std::string& name,
+				const Speed speed) override;
+
 			void LocoBaseOrientation(const ControlType controlType,
-				const DataModel::LocoBase* loco,
+				const ControlID controlID,
+				const LocoID locoID,
+				const LocoType locoType,
+				const Protocol protocol,
+				const Address address,
+				const Address serverAddress,
+				const std::string& name,
 				const Orientation orientation) override;
 
-			void LocoBaseFunction(const ControlType controlType,
-				const DataModel::LocoBase* loco,
+			void LocoBaseFunctionState(const ControlType controlType,
+				const ControlID controlID,
+				const LocoID locoID,
+				const LocoType locoType,
+				const Protocol protocol,
+				const Address address,
+				const Address serverAddress,
+				const std::string& name,
 				const DataModel::LocoFunctionNr function,
-				const DataModel::LocoFunctionState on) override;
+				const DataModel::LocoFunctionState state) override;
+
+			void LocoBaseSpeedOrientationFunctionStates(const ControlID controlID,
+				const LocoID locoID,
+				const LocoType locoType,
+				const Protocol protocol,
+				const Address address,
+				const Address serverAddress,
+				const std::string& name,
+				const Speed speed,
+				const Orientation orientation,
+				const std::vector<DataModel::LocoFunctionEntry>& functions) override;
 
 			void LocoProtocols(std::vector<Protocol>& protocols) const override;
 
 			bool LocoProtocolSupported(Protocol protocol) const override;
-
-			void LocoBaseSpeed(const ControlType controlType,
-				const DataModel::LocoBase* loco,
-				const Speed speed) override;
-
-			void LocoBaseSpeedOrientationFunctions(const DataModel::LocoBase* loco,
-				const Speed speed,
-				const Orientation orientation,
-				std::vector<DataModel::LocoFunctionEntry>& functions) override;
 
 			void LocoSettings(const LocoID locoId,
 				const std::string& name,
@@ -118,6 +146,7 @@ namespace Hardware
 
 			void AccessorySettings(const AccessoryID accessoryId,
 				const std::string& name,
+				const DataModel::LayoutItem::LayoutPosition posz,
 				const std::string& matchKey) override;
 
 			void AccessoryDelete(const AccessoryID accessoryId,
@@ -126,6 +155,7 @@ namespace Hardware
 
 			void SwitchSettings(const SwitchID switchId,
 				const std::string& name,
+				const DataModel::LayoutItem::LayoutPosition posz,
 				const std::string& matchKey) override;
 
 			void SwitchDelete(const SwitchID switchId,
@@ -136,6 +166,7 @@ namespace Hardware
 
 			void SignalSettings(const SignalID signalId,
 				const std::string& name,
+				const DataModel::LayoutItem::LayoutPosition posz,
 				const std::string& matchKey) override;
 
 			void SignalDelete(const SignalID signalId,
@@ -144,13 +175,16 @@ namespace Hardware
 
 			void SignalState(const ControlType controlType, const DataModel::Signal* signal) override;
 
+			void ProgramReadMfx(const Address address) override;
 			void ProgramRead(const ProgramMode mode, const Address address, const CvNumber cv) override;
 			void ProgramWrite(const ProgramMode mode, const Address address, const CvNumber cv, const CvValue value) override;
 
 			void FeedbackDelete(const FeedbackID feedbackID, const std::string& name) override;
 
 			// FIXME: matchKey is missing
-			void FeedbackSettings(const FeedbackID feedbackID, const std::string& name) override;
+			void FeedbackSettings(const FeedbackID feedbackID,
+				const std::string& name,
+				const DataModel::LayoutItem::LayoutPosition posz) override;
 
 			void AddUnmatchedLocos(std::map<std::string,DataModel::LocoConfig>& list) const override;
 			std::map<std::string,DataModel::LocoConfig> GetUnmatchedLocos(const std::string& matchKey) const override;
@@ -172,15 +206,12 @@ namespace Hardware
 
 		private:
 			Hardware::HardwareInterface* instance;
-			const HardwareParams* params;
+
+			// own copy of the params, so that the params of the manager can be deleted independently
+			HardwareParams params;
+			std::mutex handlerMutex;
 
 			static const std::string Unknown;
-
-			inline void Init(const HardwareParams* params)
-			{
-				this->params = params;
-				Init();
-			}
 
 			void Init();
 
@@ -199,6 +230,7 @@ namespace Hardware
 				const DataModel::AccessoryState state,
 				const DataModel::AccessoryPulseDuration duration)
 			{
+				Utils::Utils::SetThreadName("AccessoryBaseStateStatic");
 				Utils::Utils::SleepForMilliseconds(duration);
 				instance->Accessory(protocol, address, state, false, 0);
 			}

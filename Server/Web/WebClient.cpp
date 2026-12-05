@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -19,7 +19,11 @@ along with RailControl; see the file LICENCE. If not see
 */
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>		//memset
+#include <fstream>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sstream>
@@ -34,8 +38,6 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/ObjectIdentifier.h"
 #include "Hardware/HardwareHandler.h"
 #include "RailControl.h"
-#include "Utils/Utils.h"
-#include "Version.h"
 #include "Server/Web/HtmlTagAccessory.h"
 #include "Server/Web/HtmlTagButtonCancel.h"
 #include "Server/Web/HtmlTagButtonCommand.h"
@@ -48,9 +50,11 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagButtonPopupWide.h"
 #include "Server/Web/HtmlTagCounter.h"
 #include "Server/Web/HtmlTagFeedback.h"
+#include "Server/Web/HtmlTagImage.h"
 #include "Server/Web/HtmlTagInputCheckbox.h"
 #include "Server/Web/HtmlTagInputCheckboxWithLabel.h"
 #include "Server/Web/HtmlTagInputHidden.h"
+#include "Server/Web/HtmlTagInputImageWithLabel.h"
 #include "Server/Web/HtmlTagInputIntegerWithLabel.h"
 #include "Server/Web/HtmlTagInputSliderLocoSpeed.h"
 #include "Server/Web/HtmlTagInputTextWithLabel.h"
@@ -70,6 +74,8 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/WebClientStatic.h"
 #include "Server/Web/WebServer.h"
 #include "Utils/Integer.h"
+#include "Utils/Utils.h"
+#include "Version.h"
 
 using namespace DataModel;
 using LayoutPosition = DataModel::LayoutItem::LayoutPosition;
@@ -104,20 +110,17 @@ namespace Server { namespace Web
 
 	void WebClient::WorkerImpl()
 	{
-		run = true;
 		bool keepalive = true;
 
 		while (run && keepalive)
 		{
-			const int BufferSize = 8192;
-			char buffer[BufferSize];
-			memset(buffer, 0, BufferSize);
+			const size_t ReceiveBufferSize = 8192;
+			char buffer[ReceiveBufferSize];
 
-			int pos = 0;
-			string s;
-			while (pos < BufferSize - 1 && s.find("\n\n") == string::npos && run)
+			string request;
+			while (request.find("\r\n\r\n") == string::npos && run)
 			{
-				int ret = connection->Receive(buffer + pos, BufferSize - 1 - pos, 0);
+				int ret = connection->Receive(buffer, ReceiveBufferSize, 0);
 				if (ret == -1)
 				{
 					if (errno != ETIMEDOUT)
@@ -125,20 +128,31 @@ namespace Server { namespace Web
 						logger->Debug(Languages::TextErrorReadingData, strerror(errno));
 						return;
 					}
-					if (run == false)
+					if (!run)
 					{
 						return;
 					}
 					continue;
 				}
-				pos += ret;
-				s = string(buffer);
-				Utils::Utils::ReplaceString(s, string("\r\n"), string("\n"));
-				Utils::Utils::ReplaceString(s, string("\r"), string("\n"));
+				if (ret == 0)
+				{
+					return;
+				}
+				request.append(buffer, ret);
 			}
 
+			size_t headerEnd = request.find("\r\n\r\n");
+			size_t bodyStart = headerEnd + 4;
+			if (headerEnd == string::npos)
+			{
+				return;
+			}
+
+			string header = request.substr(0, headerEnd);
+			string body = request.substr(bodyStart);
+
 			deque<string> lines;
-			Utils::Utils::SplitString(s, string("\n"), lines);
+			Utils::Utils::SplitString(header, string("\r\n"), lines);
 
 			if (lines.size() <= 1)
 			{
@@ -151,8 +165,55 @@ namespace Server { namespace Web
 			map<string, string> arguments;
 			map<string, string> headers;
 			InterpretClientRequest(lines, method, uri, protocol, arguments, headers);
-			keepalive = (Utils::Utils::GetStringMapEntry(headers, "Connection", "close").compare("keep-alive") == 0);
-			logger->Info(Languages::TextHttpRequest, method, uri);
+			const int contentLengthHeader = Utils::Integer::StringToInteger(GetHeader(headers, "Content-Length", "0"), 0);
+			const size_t contentLength = contentLengthHeader > 0 ? static_cast<size_t>(contentLengthHeader) : 0;
+			while (body.length() < contentLength && run)
+			{
+				int ret = connection->Receive(buffer, std::min(ReceiveBufferSize, contentLength - body.length()), 0);
+				if (ret == -1)
+				{
+					if (errno != ETIMEDOUT)
+					{
+						logger->Debug(Languages::TextErrorReadingData, strerror(errno));
+						return;
+					}
+					if (!run)
+					{
+						return;
+					}
+					continue;
+				}
+				if (ret == 0)
+				{
+					return;
+				}
+				body.append(buffer, ret);
+			}
+			if (body.length() > contentLength)
+			{
+				body.resize(contentLength);
+			}
+			string postFile;
+			if (method.compare("POST") == 0)
+			{
+				const string contentType = GetHeader(headers, "Content-Type");
+				const string contentTypeLower = Utils::Utils::StringToLower(contentType);
+				if (contentTypeLower.find("multipart/form-data") == 0)
+				{
+					ParseMultipartFormData(body, GetHeaderParameter(contentType, "boundary"), arguments, postFile);
+				}
+				else
+				{
+					ParseUrlEncodedArguments(body, arguments);
+				}
+			}
+			keepalive = (GetHeader(headers, "Connection", "close").compare("keep-alive") == 0);
+			logger->Info(Languages::TextHttpRequest, method, GetUriWithArguments(method, uri, arguments));
+			if (!postFile.empty())
+			{
+				logger->Debug(Languages::TextUploadedFileContent);
+				logger->HexIn(postFile);
+			}
 
 			// Serve CS2 config files under /config/* (minimal example files for CS2 discovery)
 			if (uri.rfind("/config/", 0) == 0)
@@ -166,7 +227,7 @@ namespace Server { namespace Web
 			}
 
 			// if method is not implemented
-			if ((method.compare("GET") != 0) && (method.compare("HEAD") != 0))
+			if ((method.compare("GET") != 0) && (method.compare("HEAD") != 0) && (method.compare("POST") != 0))
 			{
 				logger->Info(Languages::TextMethodNotImplemented, id, method);
 				ResponseHtmlNotImplemented response(method);
@@ -174,25 +235,24 @@ namespace Server { namespace Web
 				return;
 			}
 
+			const string cmd = Utils::Utils::GetStringMapEntry(arguments, "cmd");
+			const string locoImagePrefix = "/images/locos/";
+
 			// handle requests
-			if (uri.compare("/") == 0)
+			if (uri.compare("/") == 0 && cmd.empty())
 			{
 				PrintMainHTML();
-				if (server.UpdateAvailable())
-				{
-					server.AddUpdate("warning", Languages::TextRailControlUpdateAvailable);
-				}
 			}
-			else if (arguments["cmd"].compare("askshutdown") == 0)
+			else if (cmd.compare("askshutdown") == 0)
 			{
 				HandleAskShutdown();
 			}
-			else if (arguments["cmd"].compare("shutdown") == 0)
+			else if (cmd.compare("shutdown") == 0)
 			{
 				ReplyResponse(ResponseInfo, Languages::TextShutdownRailControl);
 				shutdownRailControlWebserver();
 			}
-			else if (arguments["cmd"].compare("booster") == 0)
+			else if (cmd.compare("booster") == 0)
 			{
 				bool on = Utils::Utils::GetBoolMapEntry(arguments, "on");
 				if (on)
@@ -206,407 +266,407 @@ namespace Server { namespace Web
 					manager.Booster(ControlTypeWebServer, BoosterStateStop);
 				}
 			}
-			else if (arguments["cmd"].compare("layeredit") == 0)
+			else if (cmd.compare("layeredit") == 0)
 			{
 				HandleLayerEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("layersave") == 0)
+			else if (cmd.compare("layersave") == 0)
 			{
 				HandleLayerSave(arguments);
 			}
-			else if (arguments["cmd"].compare("layerlist") == 0)
+			else if (cmd.compare("layerlist") == 0)
 			{
 				HandleLayerList();
 			}
-			else if (arguments["cmd"].compare("layeraskdelete") == 0)
+			else if (cmd.compare("layeraskdelete") == 0)
 			{
 				HandleLayerAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("layerdelete") == 0)
+			else if (cmd.compare("layerdelete") == 0)
 			{
 				HandleLayerDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("controledit") == 0)
+			else if (cmd.compare("controledit") == 0)
 			{
 				HandleControlEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("controlsave") == 0)
+			else if (cmd.compare("controlsave") == 0)
 			{
 				HandleControlSave(arguments);
 			}
-			else if (arguments["cmd"].compare("controllist") == 0)
+			else if (cmd.compare("controllist") == 0)
 			{
 				HandleControlList();
 			}
-			else if (arguments["cmd"].compare("controlaskdelete") == 0)
+			else if (cmd.compare("controlaskdelete") == 0)
 			{
 				HandleControlAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("controldelete") == 0)
+			else if (cmd.compare("controldelete") == 0)
 			{
 				HandleControlDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("loco") == 0)
+			else if (cmd.compare("loco") == 0)
 			{
 				HandleLoco(arguments);
 			}
-			else if (arguments["cmd"].compare("locospeed") == 0)
+			else if (cmd.compare("locospeed") == 0)
 			{
 				HandleLocoBaseSpeed(arguments);
 			}
-			else if (arguments["cmd"].compare("locoorientation") == 0)
+			else if (cmd.compare("locoorientation") == 0)
 			{
 				HandleLocoBaseOrientation(arguments);
 			}
-			else if (arguments["cmd"].compare("locofunction") == 0)
+			else if (cmd.compare("locofunction") == 0)
 			{
 				HandleLocoFunction(arguments);
 			}
-			else if (arguments["cmd"].compare("locoedit") == 0)
+			else if (cmd.compare("locoedit") == 0)
 			{
 				HandleLocoEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("locosave") == 0)
+			else if (cmd.compare("locosave") == 0)
 			{
-				HandleLocoSave(arguments);
+				HandleLocoSave(arguments, postFile);
 			}
-			else if (arguments["cmd"].compare("locolist") == 0)
+			else if (cmd.compare("locolist") == 0)
 			{
 				HandleLocoList();
 			}
-			else if (arguments["cmd"].compare("locoaskdelete") == 0)
+			else if (cmd.compare("locoaskdelete") == 0)
 			{
 				HandleLocoAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("locodelete") == 0)
+			else if (cmd.compare("locodelete") == 0)
 			{
 				HandleLocoDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("locorelease") == 0)
+			else if (cmd.compare("locorelease") == 0)
 			{
 				HandleLocoRelease(arguments);
 			}
-			else if (arguments["cmd"].compare("locoaddtimetable") == 0)
+			else if (cmd.compare("locoaddtimetable") == 0)
 			{
 				HandleLocoAddTimeTable(arguments);
 			}
-			else if (arguments["cmd"].compare("multipleunitedit") == 0)
+			else if (cmd.compare("multipleunitedit") == 0)
 			{
 				HandleMultipleUnitEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("multipleunitsave") == 0)
+			else if (cmd.compare("multipleunitsave") == 0)
 			{
 				HandleMultipleUnitSave(arguments);
 			}
-			else if (arguments["cmd"].compare("multipleunitlist") == 0)
+			else if (cmd.compare("multipleunitlist") == 0)
 			{
 				HandleMultipleUnitList();
 			}
-			else if (arguments["cmd"].compare("multipleunitaskdelete") == 0)
+			else if (cmd.compare("multipleunitaskdelete") == 0)
 			{
 				HandleMultipleUnitAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("multipleunitdelete") == 0)
+			else if (cmd.compare("multipleunitdelete") == 0)
 			{
 				HandleMultipleUnitDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("multipleunitrelease") == 0)
+			else if (cmd.compare("multipleunitrelease") == 0)
 			{
 				HandleMultipleUnitRelease(arguments);
 			}
-			else if (arguments["cmd"].compare("accessoryedit") == 0)
+			else if (cmd.compare("accessoryedit") == 0)
 			{
 				HandleAccessoryEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("accessorysave") == 0)
+			else if (cmd.compare("accessorysave") == 0)
 			{
 				HandleAccessorySave(arguments);
 			}
-			else if (arguments["cmd"].compare("accessorystate") == 0)
+			else if (cmd.compare("accessorystate") == 0)
 			{
 				HandleAccessoryState(arguments);
 			}
-			else if (arguments["cmd"].compare("accessorylist") == 0)
+			else if (cmd.compare("accessorylist") == 0)
 			{
 				HandleAccessoryList();
 			}
-			else if (arguments["cmd"].compare("accessoryaskdelete") == 0)
+			else if (cmd.compare("accessoryaskdelete") == 0)
 			{
 				HandleAccessoryAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("accessorydelete") == 0)
+			else if (cmd.compare("accessorydelete") == 0)
 			{
 				HandleAccessoryDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("accessoryget") == 0)
+			else if (cmd.compare("accessoryget") == 0)
 			{
 				HandleAccessoryGet(arguments);
 			}
-			else if (arguments["cmd"].compare("accessoryrelease") == 0)
+			else if (cmd.compare("accessoryrelease") == 0)
 			{
 				HandleAccessoryRelease(arguments);
 			}
-			else if (arguments["cmd"].compare("switchedit") == 0)
+			else if (cmd.compare("switchedit") == 0)
 			{
 				HandleSwitchEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("switchsave") == 0)
+			else if (cmd.compare("switchsave") == 0)
 			{
 				HandleSwitchSave(arguments);
 			}
-			else if (arguments["cmd"].compare("switchstate") == 0)
+			else if (cmd.compare("switchstate") == 0)
 			{
 				HandleSwitchState(arguments);
 			}
-			else if (arguments["cmd"].compare("switchstates") == 0)
+			else if (cmd.compare("switchstates") == 0)
 			{
 				route.HandleRelationSwitchStates(arguments);
 			}
-			else if (arguments["cmd"].compare("switchlist") == 0)
+			else if (cmd.compare("switchlist") == 0)
 			{
 				HandleSwitchList();
 			}
-			else if (arguments["cmd"].compare("switchaskdelete") == 0)
+			else if (cmd.compare("switchaskdelete") == 0)
 			{
 				HandleSwitchAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("switchdelete") == 0)
+			else if (cmd.compare("switchdelete") == 0)
 			{
 				HandleSwitchDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("switchget") == 0)
+			else if (cmd.compare("switchget") == 0)
 			{
 				HandleSwitchGet(arguments);
 			}
-			else if (arguments["cmd"].compare("switchrelease") == 0)
+			else if (cmd.compare("switchrelease") == 0)
 			{
 				HandleSwitchRelease(arguments);
 			}
-			else if (arguments["cmd"].compare("signaladdresses") == 0)
+			else if (cmd.compare("signaladdresses") == 0)
 			{
 				signal.HandleSignalAddresses(arguments);
 			}
-			else if (arguments["cmd"].compare("signaledit") == 0)
+			else if (cmd.compare("signaledit") == 0)
 			{
 				signal.HandleSignalEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("signalsave") == 0)
+			else if (cmd.compare("signalsave") == 0)
 			{
 				signal.HandleSignalSave(arguments);
 			}
-			else if (arguments["cmd"].compare("signalstate") == 0)
+			else if (cmd.compare("signalstate") == 0)
 			{
 				signal.HandleSignalState(arguments);
 			}
-			else if (arguments["cmd"].compare("signalstates") == 0)
+			else if (cmd.compare("signalstates") == 0)
 			{
 				signal.HandleSignalStates(arguments);
 			}
-			else if (arguments["cmd"].compare("signallist") == 0)
+			else if (cmd.compare("signallist") == 0)
 			{
 				signal.HandleSignalList();
 			}
-			else if (arguments["cmd"].compare("signalaskdelete") == 0)
+			else if (cmd.compare("signalaskdelete") == 0)
 			{
 				signal.HandleSignalAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("signaldelete") == 0)
+			else if (cmd.compare("signaldelete") == 0)
 			{
 				signal.HandleSignalDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("signalget") == 0)
+			else if (cmd.compare("signalget") == 0)
 			{
 				signal.HandleSignalGet(arguments);
 			}
-			else if (arguments["cmd"].compare("signalrelease") == 0)
+			else if (cmd.compare("signalrelease") == 0)
 			{
 				signal.HandleSignalRelease(arguments);
 			}
-			else if (arguments["cmd"].compare("routeedit") == 0)
+			else if (cmd.compare("routeedit") == 0)
 			{
 				route.HandleRouteEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("routesave") == 0)
+			else if (cmd.compare("routesave") == 0)
 			{
 				route.HandleRouteSave(arguments);
 			}
-			else if (arguments["cmd"].compare("routelist") == 0)
+			else if (cmd.compare("routelist") == 0)
 			{
 				route.HandleRouteList();
 			}
-			else if (arguments["cmd"].compare("routeaskdelete") == 0)
+			else if (cmd.compare("routeaskdelete") == 0)
 			{
 				route.HandleRouteAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("routedelete") == 0)
+			else if (cmd.compare("routedelete") == 0)
 			{
 				route.HandleRouteDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("routeget") == 0)
+			else if (cmd.compare("routeget") == 0)
 			{
 				route.HandleRouteGet(arguments);
 			}
-			else if (arguments["cmd"].compare("routeexecute") == 0)
+			else if (cmd.compare("routeexecute") == 0)
 			{
 				route.HandleRouteExecute(arguments);
 			}
-			else if (arguments["cmd"].compare("routerelease") == 0)
+			else if (cmd.compare("routerelease") == 0)
 			{
 				route.HandleRouteRelease(arguments);
 			}
-			else if (arguments["cmd"].compare("textedit") == 0)
+			else if (cmd.compare("textedit") == 0)
 			{
 				text.HandleTextEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("textsave") == 0)
+			else if (cmd.compare("textsave") == 0)
 			{
 				text.HandleTextSave(arguments);
 			}
-			else if (arguments["cmd"].compare("textlist") == 0)
+			else if (cmd.compare("textlist") == 0)
 			{
 				text.HandleTextList();
 			}
-			else if (arguments["cmd"].compare("textaskdelete") == 0)
+			else if (cmd.compare("textaskdelete") == 0)
 			{
 				text.HandleTextAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("textdelete") == 0)
+			else if (cmd.compare("textdelete") == 0)
 			{
 				text.HandleTextDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("textget") == 0)
+			else if (cmd.compare("textget") == 0)
 			{
 				text.HandleTextGet(arguments);
 			}
-			else if (arguments["cmd"].compare("trackedit") == 0)
+			else if (cmd.compare("trackedit") == 0)
 			{
 				track.HandleTrackEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("tracksave") == 0)
+			else if (cmd.compare("tracksave") == 0)
 			{
 				track.HandleTrackSave(arguments);
 			}
-			else if (arguments["cmd"].compare("tracklist") == 0)
+			else if (cmd.compare("tracklist") == 0)
 			{
 				track.HandleTrackList();
 			}
-			else if (arguments["cmd"].compare("trackaskdelete") == 0)
+			else if (cmd.compare("trackaskdelete") == 0)
 			{
 				track.HandleTrackAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("trackdelete") == 0)
+			else if (cmd.compare("trackdelete") == 0)
 			{
 				track.HandleTrackDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("trackget") == 0)
+			else if (cmd.compare("trackget") == 0)
 			{
 				track.HandleTrackGet(arguments);
 			}
-			else if (arguments["cmd"].compare("tracksetloco") == 0)
+			else if (cmd.compare("tracksetloco") == 0)
 			{
 				track.HandleTrackSetLoco(arguments);
 			}
-			else if (arguments["cmd"].compare("trackrelease") == 0)
+			else if (cmd.compare("trackrelease") == 0)
 			{
 				track.HandleTrackRelease(arguments);
 			}
-			else if (arguments["cmd"].compare("trackstartloco") == 0)
+			else if (cmd.compare("trackstartloco") == 0)
 			{
 				track.HandleTrackStartLoco(arguments);
 			}
-			else if (arguments["cmd"].compare("trackstoploco") == 0)
+			else if (cmd.compare("trackstoploco") == 0)
 			{
 				track.HandleTrackStopLoco(arguments);
 			}
-			else if (arguments["cmd"].compare("trackblock") == 0)
+			else if (cmd.compare("trackblock") == 0)
 			{
 				track.HandleTrackBlock(arguments);
 			}
-			else if (arguments["cmd"].compare("trackorientation") == 0)
+			else if (cmd.compare("trackorientation") == 0)
 			{
 				track.HandleTrackOrientation(arguments);
 			}
-			else if (arguments["cmd"].compare("feedbackedit") == 0)
+			else if (cmd.compare("feedbackedit") == 0)
 			{
 				HandleFeedbackEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("feedbacksave") == 0)
+			else if (cmd.compare("feedbacksave") == 0)
 			{
 				HandleFeedbackSave(arguments);
 			}
-			else if (arguments["cmd"].compare("feedbackstate") == 0)
+			else if (cmd.compare("feedbackstate") == 0)
 			{
 				HandleFeedbackState(arguments);
 			}
-			else if (arguments["cmd"].compare("feedbacklist") == 0)
+			else if (cmd.compare("feedbacklist") == 0)
 			{
 				HandleFeedbackList();
 			}
-			else if (arguments["cmd"].compare("feedbackaskdelete") == 0)
+			else if (cmd.compare("feedbackaskdelete") == 0)
 			{
 				HandleFeedbackAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("feedbackdelete") == 0)
+			else if (cmd.compare("feedbackdelete") == 0)
 			{
 				HandleFeedbackDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("feedbackget") == 0)
+			else if (cmd.compare("feedbackget") == 0)
 			{
 				HandleFeedbackGet(arguments);
 			}
-			else if (arguments["cmd"].compare("feedbacksoftrack") == 0)
+			else if (cmd.compare("feedbacksoftrack") == 0)
 			{
 				route.HandleFeedbacksOfTrack(arguments);
 			}
-			else if (arguments["cmd"].compare("devicebus") == 0)
+			else if (cmd.compare("devicebus") == 0)
 			{
 				HandleFeedbackDeviceBus(arguments);
 			}
-			else if (arguments["cmd"].compare("protocol") == 0)
+			else if (cmd.compare("protocol") == 0)
 			{
 				HandleProtocol(arguments);
 			}
-			else if (arguments["cmd"].compare("accessoryaddress") == 0)
+			else if (cmd.compare("accessoryaddress") == 0)
 			{
 				HandleAccessoryAddress(arguments);
 			}
-			else if (arguments["cmd"].compare("feedbackadd") == 0)
+			else if (cmd.compare("feedbackadd") == 0)
 			{
 				HandleFeedbackAdd(arguments);
 			}
-			else if (arguments["cmd"].compare("relationadd") == 0)
+			else if (cmd.compare("relationadd") == 0)
 			{
 				route.HandleRelationAdd(arguments);
 			}
-			else if (arguments["cmd"].compare("relationobject") == 0)
+			else if (cmd.compare("relationobject") == 0)
 			{
 				route.HandleRelationObject(arguments);
 			}
-			else if (arguments["cmd"].compare("layout") == 0)
+			else if (cmd.compare("layout") == 0)
 			{
 				HandleLayout(arguments);
 			}
-			else if (arguments["cmd"].compare("locoselector") == 0)
+			else if (cmd.compare("locoselector") == 0)
 			{
 				HandleLocoSelector(arguments);
 			}
-			else if (arguments["cmd"].compare("layerselector") == 0)
+			else if (cmd.compare("layerselector") == 0)
 			{
 				HandleLayerSelector(arguments);
 			}
-			else if (arguments["cmd"].compare("stopallimmediately") == 0)
+			else if (cmd.compare("stopallimmediately") == 0)
 			{
 				manager.LocoBaseStopAllImmediately(ControlTypeWebServer);
 			}
-			else if (arguments["cmd"].compare("startall") == 0)
+			else if (cmd.compare("startall") == 0)
 			{
 				manager.LocoBaseStartAll();
 			}
-			else if (arguments["cmd"].compare("stopall") == 0)
+			else if (cmd.compare("stopall") == 0)
 			{
 				manager.LocoBaseStopAll();
 			}
-			else if (arguments["cmd"].compare("savedatabase") == 0)
+			else if (cmd.compare("savedatabase") == 0)
 			{
 				manager.SyncDatabase();
 				ReplyHtmlWithHeaderAndParagraph(Languages::GetText(Languages::TextDatabaseSaved));
@@ -615,115 +675,127 @@ namespace Server { namespace Web
 			{
 				HandleSettingsEdit();
 			}
-			else if (arguments["cmd"].compare("settingssave") == 0)
+			else if (cmd.compare("settingssave") == 0)
 			{
 				HandleSettingsSave(arguments);
 			}
-			else if (arguments["cmd"].compare("slaveadd") == 0)
+			else if (cmd.compare("slaveadd") == 0)
 			{
 				HandleSlaveAdd(arguments);
 			}
-			else if (arguments["cmd"].compare("timestamp") == 0)
+			else if (cmd.compare("timestamp") == 0)
 			{
 				HandleTimestamp(arguments);
 			}
-			else if (arguments["cmd"].compare("controlarguments") == 0)
+			else if (cmd.compare("controlarguments") == 0)
 			{
 				HandleControlArguments(arguments);
 			}
-			else if (arguments["cmd"].compare("program") == 0)
+			else if (cmd.compare("program") == 0)
 			{
 				HandleProgram();
 			}
-			else if (arguments["cmd"].compare("programmodeselector") == 0)
+			else if (cmd.compare("programmodeselector") == 0)
 			{
 				HandleProgramModeSelector(arguments);
 			}
-			else if (arguments["cmd"].compare("programread") == 0)
+			else if (cmd.compare("programread") == 0)
 			{
 				HandleProgramRead(arguments);
 			}
-			else if (arguments["cmd"].compare("programwrite") == 0)
+			else if (cmd.compare("programwrite") == 0)
 			{
 				HandleProgramWrite(arguments);
 			}
-			else if (arguments["cmd"].compare("getcvfields") == 0)
+			else if (cmd.compare("getcvfields") == 0)
 			{
 				HandleCvFields(arguments);
 			}
-			else if (arguments["cmd"].compare("clusterlist") == 0)
+			else if (cmd.compare("programreadmfx") == 0)
+			{
+				HandleProgramReadMfx(arguments);
+			}
+			else if (cmd.compare("programwritemfx") == 0)
+			{
+				HandleProgramWriteMfx(arguments);
+			}
+			else if (cmd.compare("clusterlist") == 0)
 			{
 				cluster.HandleClusterList();
 			}
-			else if (arguments["cmd"].compare("clusteredit") == 0)
+			else if (cmd.compare("clusteredit") == 0)
 			{
 				cluster.HandleClusterEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("clustersave") == 0)
+			else if (cmd.compare("clustersave") == 0)
 			{
 				cluster.HandleClusterSave(arguments);
 			}
-			else if (arguments["cmd"].compare("clusteraskdelete") == 0)
+			else if (cmd.compare("clusteraskdelete") == 0)
 			{
 				cluster.HandleClusterAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("clusterdelete") == 0)
+			else if (cmd.compare("clusterdelete") == 0)
 			{
 				cluster.HandleClusterDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("counterlist") == 0)
+			else if (cmd.compare("counterlist") == 0)
 			{
 				counter.HandleCounterList();
 			}
-			else if (arguments["cmd"].compare("counteredit") == 0)
+			else if (cmd.compare("counteredit") == 0)
 			{
 				counter.HandleCounterEdit(arguments);
 			}
-			else if (arguments["cmd"].compare("countersave") == 0)
+			else if (cmd.compare("countersave") == 0)
 			{
 				counter.HandleCounterSave(arguments);
 			}
-			else if (arguments["cmd"].compare("counteraskdelete") == 0)
+			else if (cmd.compare("counteraskdelete") == 0)
 			{
 				counter.HandleCounterAskDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("counterdelete") == 0)
+			else if (cmd.compare("counterdelete") == 0)
 			{
 				counter.HandleCounterDelete(arguments);
 			}
-			else if (arguments["cmd"].compare("counterget") == 0)
+			else if (cmd.compare("counterget") == 0)
 			{
 				counter.HandleCounterGet(arguments);
 			}
-			else if (arguments["cmd"].compare("counterincrement") == 0)
+			else if (cmd.compare("counterincrement") == 0)
 			{
 				counter.HandleCounterIncrement(arguments);
 			}
-			else if (arguments["cmd"].compare("counterdecrement") == 0)
+			else if (cmd.compare("counterdecrement") == 0)
 			{
 				counter.HandleCounterDecrement(arguments);
 			}
-			else if (arguments["cmd"].compare("newposition") == 0)
+			else if (cmd.compare("newposition") == 0)
 			{
 				HandleNewPosition(arguments);
 			}
-			else if (arguments["cmd"].compare("rotate") == 0)
+			else if (cmd.compare("rotate") == 0)
 			{
 				HandleRotate(arguments);
 			}
-			else if (arguments["cmd"].compare("getlocolist") == 0)
+			else if (cmd.compare("getlocolist") == 0)
 			{
 				string s = manager.GetLocoList();
 				connection->Send(ResponseCsv(s));
 			}
-			else if (arguments["cmd"].compare("getroutelist") == 0)
+			else if (cmd.compare("getroutelist") == 0)
 			{
 				string s = manager.GetRouteList();
 				connection->Send(ResponseCsv(s));
 			}
-			else if (arguments["cmd"].compare("updater") == 0)
+			else if (cmd.compare("updater") == 0)
 			{
 				HandleUpdater(headers);
+			}
+			else if (uri.compare(0, locoImagePrefix.length(), locoImagePrefix) == 0)
+			{
+				HandleLocoImage(uri);
 			}
 			else
 			{
@@ -741,9 +813,9 @@ namespace Server { namespace Web
 
 		for (auto& line : lines)
 		{
+			deque<string> list;
 			if (line.find("HTTP/1.") == string::npos)
 			{
-				deque<string> list;
 				Utils::Utils::SplitString(line, string(": "), list);
 				if (list.size() == 2)
 				{
@@ -752,7 +824,6 @@ namespace Server { namespace Web
 				continue;
 			}
 
-			deque<string> list;
 			Utils::Utils::SplitString(line, string(" "), list);
 			if (list.size() != 3)
 			{
@@ -778,34 +849,204 @@ namespace Server { namespace Web
 				continue;
 			}
 
-			deque<string> argumentStrings;
-			Utils::Utils::SplitString(uriParts[1], "&", argumentStrings);
-			for (auto& argument : argumentStrings)
+			ParseUrlEncodedArguments(uriParts[1], arguments);
+		}
+	}
+
+	string WebClient::GetUriWithArguments(const string& method,
+		const string& uri,
+		const map<string,string>& arguments) const
+	{
+		if (method.compare("POST") != 0 || arguments.empty())
+		{
+			return uri;
+		}
+
+		const size_t queryStart = uri.find("?");
+		const string baseUri = queryStart == string::npos ? uri : uri.substr(0, queryStart);
+		string fullUri = baseUri + "?";
+		bool firstArgument = true;
+		for (auto& argument : arguments)
+		{
+			if (!firstArgument)
 			{
-				if (argument.length() == 0)
-				{
-					continue;
-				}
+				fullUri += "&";
+			}
+			fullUri += Utils::Utils::UrlEncode(argument.first) + "=" + Utils::Utils::UrlEncode(argument.second);
+			firstArgument = false;
+		}
+		return fullUri;
+	}
+
+	void WebClient::ParseUrlEncodedArguments(const string& encodedArguments,
+		map<string,string>& arguments)
+	{
+		deque<string> argumentStrings;
+		Utils::Utils::SplitString(encodedArguments, "&", argumentStrings);
+		for (auto& argument : argumentStrings)
+		{
+			if (argument.length() == 0)
+			{
+				continue;
+			}
+			string key;
+			string value;
+			Utils::Utils::SplitString(argument, "=", key, value);
+			Utils::Utils::ReplaceString(key, "+", " ");
+			Utils::Utils::ReplaceString(value, "+", " ");
+			arguments[Utils::Utils::UrlDecode(key)] = Utils::Utils::UrlDecode(value);
+		}
+	}
+
+	void WebClient::ParseMultipartFormData(const string& body,
+		const string& boundary,
+		map<string,string>& arguments,
+		string& file)
+	{
+		if (boundary.empty())
+		{
+			return;
+		}
+
+		const string delimiter = "--" + boundary;
+		bool fileStored = false;
+		size_t delimiterStart = body.find(delimiter);
+		while (delimiterStart != string::npos)
+		{
+			size_t partStart = delimiterStart + delimiter.length();
+			if (body.compare(partStart, 2, "--") == 0)
+			{
+				return;
+			}
+			if (body.compare(partStart, 2, "\r\n") != 0)
+			{
+				return;
+			}
+			partStart += 2;
+
+			const size_t headerEnd = body.find("\r\n\r\n", partStart);
+			if (headerEnd == string::npos)
+			{
+				return;
+			}
+
+			map<string,string> partHeaders;
+			deque<string> headerLines;
+			Utils::Utils::SplitString(body.substr(partStart, headerEnd - partStart), "\r\n", headerLines);
+			for (auto& headerLine : headerLines)
+			{
 				string key;
 				string value;
-				Utils::Utils::SplitString(argument, "=", key, value);
-				arguments[key] = Utils::Utils::UrlDecode(value);
+				Utils::Utils::SplitString(headerLine, ": ", key, value);
+				if (!key.empty())
+				{
+					partHeaders[key] = value;
+				}
+			}
+
+			const size_t dataStart = headerEnd + 4;
+			const size_t nextDelimiter = body.find("\r\n" + delimiter, dataStart);
+			if (nextDelimiter == string::npos)
+			{
+				return;
+			}
+
+			const string contentDisposition = GetHeader(partHeaders, "Content-Disposition");
+			const string name = GetHeaderParameter(contentDisposition, "name");
+			const string filename = GetHeaderParameter(contentDisposition, "filename");
+			if (!name.empty())
+			{
+				const string data = body.substr(dataStart, nextDelimiter - dataStart);
+				if (filename.empty())
+				{
+					arguments[name] = data;
+				}
+				else if (!fileStored)
+				{
+					file = data;
+					fileStored = true;
+				}
+			}
+
+			delimiterStart = nextDelimiter + 2;
+		}
+	}
+
+	string WebClient::GetHeaderParameter(const string& headerValue,
+		const string& parameterName)
+	{
+		deque<string> parts;
+		Utils::Utils::SplitString(headerValue, ";", parts);
+		const string parameterNameLower = Utils::Utils::StringToLower(parameterName);
+		for (auto& part : parts)
+		{
+			const size_t equalsPos = part.find("=");
+			if (equalsPos == string::npos)
+			{
+				continue;
+			}
+			string key = part.substr(0, equalsPos);
+			string value = part.substr(equalsPos + 1);
+			const size_t keyStart = key.find_first_not_of(" \t");
+			const size_t keyEnd = key.find_last_not_of(" \t");
+			if (keyStart == string::npos)
+			{
+				continue;
+			}
+			key = key.substr(keyStart, keyEnd - keyStart + 1);
+			if (Utils::Utils::StringToLower(key).compare(parameterNameLower) != 0)
+			{
+				continue;
+			}
+
+			const size_t valueStart = value.find_first_not_of(" \t");
+			const size_t valueEnd = value.find_last_not_of(" \t");
+			if (valueStart == string::npos)
+			{
+				return "";
+			}
+			value = value.substr(valueStart, valueEnd - valueStart + 1);
+			if (value.length() >= 2 && value.front() == '"' && value.back() == '"')
+			{
+				value = value.substr(1, value.length() - 2);
+			}
+			return value;
+		}
+		return "";
+	}
+
+	string WebClient::GetHeader(const map<string,string>& headers,
+		const string& key,
+		const string& defaultValue)
+	{
+		for (auto& header : headers)
+		{
+			if (Utils::Utils::StringToLower(header.first).compare(Utils::Utils::StringToLower(key)) == 0)
+			{
+				return header.second;
 			}
 		}
+		return defaultValue;
 	}
 
 	void WebClient::DeliverFile(const string& virtualFile)
 	{
-		std::stringstream ss;
-		char workingDir[128];
-		if (getcwd(workingDir, sizeof(workingDir)))
+		string realFile;
+		FILE* filePointer = nullptr;
+#ifdef HTML_DATA_PATH
+		realFile = string(HTML_DATA_PATH) + virtualFile;
+		filePointer = fopen(realFile.c_str(), "r");
+		if (!filePointer)
+#endif
 		{
-			ss << workingDir << "/html" << virtualFile;
+			char workingDir[128];
+			if (getcwd(workingDir, sizeof(workingDir)))
+			{
+				realFile = string(workingDir) + "/html" + virtualFile;
+				filePointer = fopen(realFile.c_str(), "r");
+			}
 		}
-		string sFile = ss.str();
-		const char* realFile = sFile.c_str();
-		FILE* f = fopen(realFile, "r");
-		if (f == nullptr)
+		if (!filePointer)
 		{
 			ResponseHtmlNotFound response(virtualFile);
 			connection->Send(response);
@@ -813,8 +1054,8 @@ namespace Server { namespace Web
 			return;
 		}
 
-		DeliverFileInternal(f, realFile, virtualFile);
-		fclose(f);
+		DeliverFileInternal(filePointer, realFile.c_str(), virtualFile);
+		fclose(filePointer);
 	}
 
 	void WebClient::HandleCs2Config(const string& uri)
@@ -902,10 +1143,12 @@ namespace Server { namespace Web
 		}
 	}
 
-	void WebClient::DeliverFileInternal(FILE* f, const char* realFile, const string& virtualFile)
+	void WebClient::DeliverFileInternal(FILE* filePointer,
+		const string& realFile,
+		const string& virtualFile)
 	{
 		struct stat s;
-		int rc = stat(realFile, &s);
+		int rc = stat(realFile.c_str(), &s);
 		if (rc != 0)
 		{
 			return;
@@ -959,7 +1202,7 @@ namespace Server { namespace Web
 			return;
 		}
 
-		size_t r = fread(buffer, 1, s.st_size, f);
+		size_t r = fread(buffer, 1, s.st_size, filePointer);
 		connection->Send(buffer, r, 0);
 		free(buffer);
 	}
@@ -1099,7 +1342,7 @@ namespace Server { namespace Web
 			row.AddChildTag(HtmlTag("td").AddContent(layer.first));
 			string layerIdString = to_string(layer.second);
 			layerArgument["layer"] = layerIdString;
-			row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "layeredit_list_" + layerIdString, layerArgument)));
+			row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "layeredit_" + layerIdString, layerArgument, "layerlist")));
 			if (layer.second != LayerUndeletable)
 			{
 				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextDelete, "layeraskdelete_" + layerIdString, layerArgument)));
@@ -1108,7 +1351,7 @@ namespace Server { namespace Web
 		}
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(table));
 		content.AddChildTag(HtmlTagButtonCancel());
-		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "layeredit_0"));
+		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "layeredit_0", "layerlist"));
 		ReplyHtmlWithHeader(content);
 	}
 
@@ -1247,13 +1490,13 @@ namespace Server { namespace Web
 			row.AddChildTag(HtmlTag("td").AddContent(hardware.first));
 			string controlIdString = to_string(hardware.second->GetControlID());
 			hardwareArgument["control"] = controlIdString;
-			row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "controledit_list_" + controlIdString, hardwareArgument)));
+			row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "controledit_" + controlIdString, hardwareArgument, "controllist")));
 			row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextDelete, "controlaskdelete_" + controlIdString, hardwareArgument)));
 			table.AddChildTag(row);
 		}
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(table));
 		content.AddChildTag(HtmlTagButtonCancel());
-		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "controledit_0"));
+		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "controledit_0", "controllist"));
 		ReplyHtmlWithHeader(content);
 	}
 
@@ -1284,7 +1527,7 @@ namespace Server { namespace Web
 	void WebClient::HandleLocoFunction(const map<string, string>& arguments)
 	{
 		const LocoID locoID = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
-		const DataModel::LocoFunctionNr function = Utils::Utils::GetIntegerMapEntry(arguments, "function", 0);
+		const DataModel::LocoFunctionIcon function = static_cast<LocoFunctionIcon>(Utils::Utils::GetIntegerMapEntry(arguments, "function", 0));
 		const DataModel::LocoFunctionState state = static_cast<DataModel::LocoFunctionState>(Utils::Utils::GetBoolMapEntry(arguments, "on"));
 
 		const ObjectIdentifier locoBaseIdentifier(WebClientStatic::LocoIdToObjectIdentifier(locoID));
@@ -1397,50 +1640,46 @@ namespace Server { namespace Web
 
 	void WebClient::HandleProtocol(const map<string, string>& arguments)
 	{
-		ControlID controlId = Utils::Utils::GetIntegerMapEntry(arguments, "control", ControlIdNone);
-		if (controlId == ControlIdNone)
+		const ControlID controlID = Utils::Utils::GetIntegerMapEntry(arguments, "control", ControlIdNone);
+		if (controlID == ControlIdNone)
 		{
 			ReplyHtmlWithHeaderAndParagraph(Languages::TextControlDoesNotExist);
 			return;
 		}
 
-		if (Utils::Utils::IsMapEntrySet(arguments, "loco"))
+		const LocoID locoID = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
+		if (locoID != LocoNone)
 		{
-			LocoID locoId = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
-			string matchKey;
-			Protocol protocol = ProtocolNone;
-			Loco* loco = manager.GetLoco(locoId);
-			if (loco != nullptr)
-			{
-				matchKey = loco->GetMatchKey();
-				protocol = loco->GetProtocol();
-			}
-			ReplyHtmlWithHeader(HtmlTagMatchKeyProtocolLoco(controlId, matchKey, protocol));
-			return;
-		}
-		AccessoryID accessoryId = Utils::Utils::GetIntegerMapEntry(arguments, "accessory", AccessoryNone);
-		if (accessoryId != AccessoryNone)
-		{
-			Accessory *accessory = manager.GetAccessory(accessoryId);
-			ReplyHtmlWithHeader(HtmlTagProtocolAccessory(controlId, accessory == nullptr ? ProtocolNone : accessory->GetProtocol()));
-			return;
-		}
-		SwitchID switchId = Utils::Utils::GetIntegerMapEntry(arguments, "switch", SwitchNone);
-		if (switchId != SwitchNone)
-		{
-			Switch *mySwitch = manager.GetSwitch(switchId);
-			ReplyHtmlWithHeader(HtmlTagProtocolAccessory(controlId, mySwitch == nullptr ? ProtocolNone : mySwitch->GetProtocol()));
-			return;
-		}
-		SignalID signalId = Utils::Utils::GetIntegerMapEntry(arguments, "signal", SignalNone);
-		if (signalId != SignalNone)
-		{
-			Signal *signal = manager.GetSignal(signalId);
-			ReplyHtmlWithHeader(HtmlTagProtocolAccessory(controlId, signal == nullptr ? ProtocolNone : signal->GetProtocol()));
+			const LocoConfig loco = manager.GetLoco(locoID);
+			ReplyHtmlWithHeader(HtmlTagMatchKeyProtocolLoco(controlID, loco.GetMatchKey(), loco.GetProtocol()));
 			return;
 		}
 
-		ReplyHtmlWithHeader(HtmlTagProtocolAccessory(controlId, ProtocolNone));
+		const AccessoryID accessoryID = Utils::Utils::GetIntegerMapEntry(arguments, "accessory", AccessoryNone);
+		if (accessoryID != AccessoryNone)
+		{
+			const Accessory* accessory = manager.GetAccessory(accessoryID);
+			ReplyHtmlWithHeader(HtmlTagProtocolAccessory(controlID, accessory ? accessory->GetProtocol() : ProtocolNone));
+			return;
+		}
+
+		const SwitchID switchID = Utils::Utils::GetIntegerMapEntry(arguments, "switch", SwitchNone);
+		if (switchID != SwitchNone)
+		{
+			const Switch* mySwitch = manager.GetSwitch(switchID);
+			ReplyHtmlWithHeader(HtmlTagProtocolAccessory(controlID, mySwitch ? mySwitch->GetProtocol() : ProtocolNone));
+			return;
+		}
+
+		const SignalID signalID = Utils::Utils::GetIntegerMapEntry(arguments, "signal", SignalNone);
+		if (signalID != SignalNone)
+		{
+			const Signal* signal = manager.GetSignal(signalID);
+			ReplyHtmlWithHeader(HtmlTagProtocolAccessory(controlID, signal ? signal->GetProtocol() : ProtocolNone));
+			return;
+		}
+
+		ReplyHtmlWithHeader(HtmlTagProtocolAccessory(controlID, ProtocolNone));
 	}
 
 	void WebClient::HandleAccessoryAddress(const map<string, string>& arguments)
@@ -1593,10 +1832,10 @@ namespace Server { namespace Web
 	{
 		map<string, ObjectID> options;
 
-		map<string, LocoConfig> allLocos = manager.LocoConfigByName();
+		map<string, LocoConfig> allLocos = manager.LocoConfigsByName();
 		for (auto& loco : allLocos)
 		{
-			options[loco.first] = loco.second.GetLocoId();
+			options[loco.first] = loco.second.GetLocoID();
 		}
 		return options;
 	}
@@ -1604,11 +1843,11 @@ namespace Server { namespace Web
 	void WebClient::HandleLocoEdit(const map<string, string>& arguments)
 	{
 		HtmlTag content;
-		const LocoID locoId = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
-		ControlID controlId = Utils::Utils::GetIntegerMapEntry(arguments, "control", ControlNone);
-		if (controlId == ControlNone)
+		const LocoID locoID = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
+		ControlID controlID = Utils::Utils::GetIntegerMapEntry(arguments, "control", ControlNone);
+		if (controlID == ControlNone)
 		{
-			controlId = manager.GetPossibleControlForLoco();
+			controlID = manager.GetPossibleControlForLoco();
 		}
 		string matchKey = Utils::Utils::GetStringMapEntry(arguments, "matchkey");
 		Protocol protocol = ProtocolNone;
@@ -1623,43 +1862,45 @@ namespace Server { namespace Web
 		Speed creepingSpeed = DefaultCreepingSpeed;
 		Propulsion propulsion = PropulsionOther;
 		TrainType trainType = TrainTypeOther;
+		bool hasImage = false;
 		LocoFunctionEntry locoFunctions[NumberOfLocoFunctions];
 		vector<Relation*> slaves;
 
-		if (locoId > LocoNone)
+		if (locoID != LocoNone)
 		{
 			// existing loco
-			const DataModel::Loco* loco = manager.GetLoco(locoId);
-			if (loco != nullptr)
+			const LocoConfig loco = manager.GetLoco(locoID);
+			if (loco.GetLocoID() == locoID)
 			{
-				controlId = loco->GetControlID();
-				matchKey = loco->GetMatchKey();
-				protocol = loco->GetProtocol();
-				address = loco->GetAddress();
-				serverAddress = loco->GetServerAddress();
-				name = loco->GetName();
-				pushpull = loco->GetPushpull();
-				length = loco->GetLength();
-				maxSpeed = loco->GetMaxSpeed();
-				travelSpeed = loco->GetTravelSpeed();
-				reducedSpeed = loco->GetReducedSpeed();
-				creepingSpeed = loco->GetCreepingSpeed();
-				propulsion = loco->GetPropulsion();
-				trainType = loco->GetTrainType();
-				loco->GetFunctions(locoFunctions);
+				controlID = loco.GetControlID();
+				matchKey = loco.GetMatchKey();
+				protocol = loco.GetProtocol();
+				address = loco.GetAddress();
+				serverAddress = loco.GetServerAddress();
+				name = loco.GetName();
+				pushpull = loco.GetPushpull();
+				length = loco.GetLength();
+				maxSpeed = loco.GetMaxSpeed();
+				travelSpeed = loco.GetTravelSpeed();
+				reducedSpeed = loco.GetReducedSpeed();
+				creepingSpeed = loco.GetCreepingSpeed();
+				propulsion = loco.GetPropulsion();
+				trainType = loco.GetTrainType();
+				hasImage = !loco.GetImage().empty();
+				loco.GetFunctionStates(locoFunctions);
 			}
 		}
-		else if (controlId > ControlNone)
+		else if (controlID != ControlNone)
 		{
 			// loco from hardware database
-			DataModel::LocoConfig loco = manager.GetLocoOfConfigByMatchKey(controlId, matchKey);
+			DataModel::LocoConfig loco = manager.GetLocoOfConfigByMatchKey(controlID, matchKey);
 
-			if ((loco.GetControlId() == controlId) && (loco.GetMatchKey() == matchKey))
+			if ((loco.GetControlID() == controlID) && (loco.GetMatchKey() == matchKey))
 			{
 				protocol = loco.GetProtocol();
 				address = loco.GetAddress();
 				name = loco.GetName();
-				loco.GetFunctions(locoFunctions);
+				loco.GetFunctionStates(locoFunctions);
 			}
 		}
 		// else new loco
@@ -1673,15 +1914,16 @@ namespace Server { namespace Web
 
 		HtmlTag formContent("form");
 		formContent.AddId("editform");
+		formContent.AddAttribute("enctype", "multipart/form-data");
 		formContent.AddChildTag(HtmlTagInputHidden("cmd", "locosave"));
-		formContent.AddChildTag(HtmlTagInputHidden("loco", to_string(locoId)));
+		formContent.AddChildTag(HtmlTagInputHidden("loco", to_string(locoID)));
 
 		HtmlTag basicContent("div");
 		basicContent.AddId("tab_basic");
 		basicContent.AddClass("tab_content");
 		basicContent.AddChildTag(HtmlTagInputTextWithLabel("name", Languages::TextName, name).AddAttribute("onkeyup", "updateName();"));
-		basicContent.AddChildTag(HtmlTagControlLoco(controlId, locoId));
-		basicContent.AddChildTag(HtmlTag("div").AddId("select_protocol").AddChildTag(HtmlTagMatchKeyProtocolLoco(controlId, matchKey, protocol)));
+		basicContent.AddChildTag(HtmlTagControlLoco(controlID, locoID));
+		basicContent.AddChildTag(HtmlTag("div").AddId("select_protocol").AddChildTag(HtmlTagMatchKeyProtocolLoco(controlID, matchKey, protocol)));
 		basicContent.AddChildTag(HtmlTagInputIntegerWithLabel("address", Languages::TextAddress, address, 1, 9999));
 		if (manager.IsServerEnabled())
 		{
@@ -1690,6 +1932,11 @@ namespace Server { namespace Web
 		basicContent.AddChildTag(HtmlTagInputIntegerWithLabel("length", Languages::TextTrainLength, length, 0, 99999));
 		basicContent.AddChildTag(WebClientStatic::HtmlTagSelectPropulsion(propulsion));
 		basicContent.AddChildTag(WebClientStatic::HtmlTagSelectTrainType(trainType));
+		basicContent.AddChildTag(HtmlTagInputImageWithLabel("image", Languages::TextImage));
+		if (hasImage)
+		{
+			basicContent.AddChildTag(HtmlTagImage("/images/locos/" + to_string(locoID) + "/", name));
+		}
 		formContent.AddChildTag(basicContent);
 
 		formContent.AddChildTag(WebClientStatic::HtmlTagTabFunctions(locoFunctions));
@@ -1705,8 +1952,8 @@ namespace Server { namespace Web
 	void WebClient::HandleMultipleUnitEdit(const map<string, string>& arguments)
 	{
 		HtmlTag content;
-		const MultipleUnitID multipleUnitId = Utils::Utils::GetIntegerMapEntry(arguments, "multipleunit", MultipleUnitNone);
-		ControlID controlId = Utils::Utils::GetIntegerMapEntry(arguments, "control", ControlNone);
+		const MultipleUnitID multipleUnitID = Utils::Utils::GetIntegerMapEntry(arguments, "multipleunit", MultipleUnitNone);
+		ControlID controlID = Utils::Utils::GetIntegerMapEntry(arguments, "control", ControlNone);
 		string matchKey = Utils::Utils::GetStringMapEntry(arguments, "matchkey");
 		string name = Languages::GetText(Languages::TextNew);
 		bool pushpull = false;
@@ -1720,37 +1967,37 @@ namespace Server { namespace Web
 		LocoFunctionEntry locoFunctions[NumberOfLocoFunctions];
 		vector<Relation*> slaves;
 
-		if (multipleUnitId > MultipleUnitNone)
+		if (multipleUnitID != MultipleUnitNone)
 		{
 			// existing multiple unit
-			const DataModel::MultipleUnit* multipleUnit = manager.GetMultipleUnit(multipleUnitId);
-			if (multipleUnit != nullptr)
+			const LocoConfig multipleUnit = manager.GetMultipleUnit(multipleUnitID);
+			if (multipleUnit.GetLocoID() == multipleUnitID)
 			{
-				controlId = multipleUnit->GetControlID();
-				matchKey = multipleUnit->GetMatchKey();
-				name = multipleUnit->GetName();
-				pushpull = multipleUnit->GetPushpull();
-				serverAddress = multipleUnit->GetServerAddress();
-				length = multipleUnit->GetLength();
-				maxSpeed = multipleUnit->GetMaxSpeed();
-				travelSpeed = multipleUnit->GetTravelSpeed();
-				reducedSpeed = multipleUnit->GetReducedSpeed();
-				creepingSpeed = multipleUnit->GetCreepingSpeed();
-				trainType = multipleUnit->GetTrainType();
-				multipleUnit->GetFunctions(locoFunctions);
-				slaves = multipleUnit->GetSlaves();
+				controlID = multipleUnit.GetControlID();
+				matchKey = multipleUnit.GetMatchKey();
+				name = multipleUnit.GetName();
+				pushpull = multipleUnit.GetPushpull();
+				serverAddress = multipleUnit.GetServerAddress();
+				length = multipleUnit.GetLength();
+				maxSpeed = multipleUnit.GetMaxSpeed();
+				travelSpeed = multipleUnit.GetTravelSpeed();
+				reducedSpeed = multipleUnit.GetReducedSpeed();
+				creepingSpeed = multipleUnit.GetCreepingSpeed();
+				trainType = multipleUnit.GetTrainType();
+				multipleUnit.GetFunctionStates(locoFunctions);
+				slaves = WebClientStatic::ConvertSlaveIDVectorToRelation(manager, multipleUnitID, multipleUnit.GetSlaves());
 			}
 		}
-		else if (controlId > ControlNone)
+		else if (controlID != ControlNone)
 		{
 			// multiple unit from hardware database
-			DataModel::LocoConfig multipleUnit = manager.GetMultipleUnitOfConfigByMatchKey(controlId, matchKey);
+			DataModel::LocoConfig multipleUnit = manager.GetMultipleUnitOfConfigByMatchKey(controlID, matchKey);
 
-			if ((multipleUnit.GetControlId() == controlId) && (multipleUnit.GetMatchKey() == matchKey))
+			if ((multipleUnit.GetControlID() == controlID) && (multipleUnit.GetMatchKey() == matchKey))
 			{
 				name = multipleUnit.GetName();
-				multipleUnit.GetFunctions(locoFunctions);
-				slaves = WebClientStatic::ConvertSlaveIDVectorToRelation(manager, multipleUnitId, multipleUnit.GetSlaves());
+				multipleUnit.GetFunctionStates(locoFunctions);
+				slaves = WebClientStatic::ConvertSlaveIDVectorToRelation(manager, multipleUnitID, multipleUnit.GetSlaves());
 			}
 		}
 		// else new multiple unit
@@ -1766,13 +2013,13 @@ namespace Server { namespace Web
 		HtmlTag formContent("form");
 		formContent.AddId("editform");
 		formContent.AddChildTag(HtmlTagInputHidden("cmd", "multipleunitsave"));
-		formContent.AddChildTag(HtmlTagInputHidden("multipleunit", to_string(multipleUnitId)));
+		formContent.AddChildTag(HtmlTagInputHidden("multipleunit", to_string(multipleUnitID)));
 
 		HtmlTag basicContent("div");
 		basicContent.AddId("tab_basic");
 		basicContent.AddClass("tab_content");
 		basicContent.AddChildTag(HtmlTagInputTextWithLabel("name", Languages::TextName, name).AddAttribute("onkeyup", "updateName();"));
-		basicContent.AddChildTag(HtmlTagControlMultipleUnit(controlId, multipleUnitId));
+		basicContent.AddChildTag(HtmlTagControlMultipleUnit(controlID, multipleUnitID));
 		if (manager.IsServerEnabled())
 		{
 			basicContent.AddChildTag(HtmlTagInputIntegerWithLabel("serveraddress", Languages::TextServerAddress, serverAddress, 0, 9999));
@@ -1794,7 +2041,82 @@ namespace Server { namespace Web
 		ReplyHtmlWithHeader(content);
 	}
 
-	void WebClient::HandleLocoSave(const map<string, string>& arguments)
+	string WebClient::ReformatLocoImage(const string& image,
+		const unsigned int width,
+		const unsigned int height,
+		bool& success) const
+	{
+		success = true;
+		if (image.empty())
+		{
+			return image;
+		}
+
+		success = false;
+		char inputTemplate[] = "/tmp/railcontrol-loco-image-in-XXXXXX";
+		char outputTemplate[] = "/tmp/railcontrol-loco-image-out-XXXXXX";
+		const int inputFile = mkstemp(inputTemplate);
+		const int outputFile = mkstemp(outputTemplate);
+		if (inputFile < 0 || outputFile < 0)
+		{
+			if (inputFile >= 0)
+			{
+				close(inputFile);
+				remove(inputTemplate);
+			}
+			if (outputFile >= 0)
+			{
+				close(outputFile);
+				remove(outputTemplate);
+			}
+			return image;
+		}
+
+		close(inputFile);
+		close(outputFile);
+		{
+			std::ofstream input(inputTemplate, std::ios::binary);
+			if (!input.is_open())
+			{
+				remove(inputTemplate);
+				remove(outputTemplate);
+				return image;
+			}
+			input.write(image.data(), image.size());
+		}
+
+		const string imageSize = to_string(width) + "x" + to_string(height);
+		const string commandArguments = " \"" + string(inputTemplate) + "\" -auto-orient -resize \"" + to_string(width) + "x>\" -gravity center -crop " + imageSize + "+0+0 +repage \"png:" + string(outputTemplate) + "\"";
+		int ret = system(("magick" + commandArguments).c_str());
+		if (ret != 0)
+		{
+			ret = system(("convert" + commandArguments).c_str());
+		}
+
+		string reformattedImage;
+		if (ret == 0)
+		{
+			std::ifstream output(outputTemplate, std::ios::binary);
+			if (output.is_open())
+			{
+				std::ostringstream buffer;
+				buffer << output.rdbuf();
+				reformattedImage = buffer.str();
+			}
+		}
+
+		remove(inputTemplate);
+		remove(outputTemplate);
+		if (reformattedImage.empty())
+		{
+			return image;
+		}
+
+		success = true;
+		return reformattedImage;
+	}
+
+	void WebClient::HandleLocoSave(const map<string, string>& arguments, const string& postFile)
 	{
 		const LocoID locoId = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
 		const string name = Utils::Utils::GetStringMapEntry(arguments, "name", Languages::GetText(Languages::TextLoco));
@@ -1852,30 +2174,75 @@ namespace Server { namespace Web
 		}
 
 		string result;
+		bool imageSuccess = true;
+		bool cs2ImageSuccess = true;
+		const string image = ReformatLocoImage(postFile, 235, 100, imageSuccess);
+		const string cs2image = ReformatLocoImage(postFile, 128, 48, cs2ImageSuccess);
+		const bool imageScaled = (imageSuccess && cs2ImageSuccess);
 
-			if (!manager.LocoSave(locoId,
-				name,
-				controlId,
-				matchKey,
-				protocol,
-				address,
-				serverAddress,
-				length,
-				pushpull,
-				maxSpeed,
-				travelSpeed,
-				reducedSpeed,
-				creepingSpeed,
-				propulsion,
-				type,
-				locoFunctions,
-				result))
-			{
-				ReplyResponse(ResponseError, result);
-				return;
-			}
+		DataModel::LocoConfig locoConfig(LocoTypeLoco);
+		locoConfig.SetLocoID(locoId);
+		locoConfig.SetName(name);
+		locoConfig.SetControlID(controlId);
+		locoConfig.SetMatchKey(matchKey);
+		locoConfig.SetProtocol(protocol);
+		locoConfig.SetAddress(address);
+		locoConfig.SetServerAddress(serverAddress);
+		locoConfig.SetLength(length);
+		locoConfig.SetPushpull(pushpull);
+		locoConfig.SetMaxSpeed(maxSpeed);
+		locoConfig.SetTravelSpeed(travelSpeed);
+		locoConfig.SetReducedSpeed(reducedSpeed);
+		locoConfig.SetCreepingSpeed(creepingSpeed);
+		locoConfig.SetPropulsion(propulsion);
+		locoConfig.SetTrainType(type);
+		locoConfig.SetImage(image);
+		locoConfig.SetCs2Image(cs2image);
+		locoConfig.SetFunctionStates(locoFunctions);
+		if ((!manager.LocoSave(locoConfig, result)))
+		{
+			ReplyResponse(ResponseError, result);
+			return;
+		}
+
+		if (!imageScaled)
+		{
+			logger->Warning(Languages::TextLocoSavedImageNotScaled, name);
+			ReplyResponse(ResponseWarning, Languages::TextLocoSavedImageNotScaled, name);
+			return;
+		}
 
 		ReplyResponse(ResponseInfo, Languages::TextLocoSaved, name);
+	}
+
+	void WebClient::HandleLocoImage(const string& uri)
+	{
+		const string prefix = "/images/locos/";
+		const size_t idStart = prefix.length();
+		const size_t idEnd = uri.find('/', idStart);
+		const string id = idEnd == string::npos ? uri.substr(idStart) : uri.substr(idStart, idEnd - idStart);
+		const LocoID locoID = Utils::Integer::StringToInteger(id, LocoNone);
+		const string image = manager.GetLocoImage(locoID);
+		if (image.empty())
+		{
+			ResponseHtmlNotFound response(uri);
+			connection->Send(response);
+			return;
+		}
+
+		Response response;
+		response.AddHeader("Cache-Control", "no-cache, must-revalidate");
+		response.AddHeader("Pragma", "no-cache");
+		response.AddHeader("Expires", "Sun, 12 Feb 2016 00:00:00 GMT");
+		response.AddHeader("Content-Length", to_string(image.size()));
+		response.AddHeader("Content-Type", "image/png");
+		connection->Send(response);
+
+		if (headOnly)
+		{
+			return;
+		}
+		connection->Send(image);
 	}
 
 	void WebClient::HandleMultipleUnitSave(__attribute__((unused)) const map<string, string>& arguments)
@@ -1967,7 +2334,7 @@ namespace Server { namespace Web
 		HtmlTag content;
 		content.AddChildTag(HtmlTag("h1").AddContent(Languages::TextLocos));
 		HtmlTag table("table");
-		const map<string,LocoConfig> locoList = manager.LocoConfigByName();
+		const map<string,LocoConfig> locoList = manager.LocoConfigsByName();
 		map<string,string> locoArgument;
 		for (auto& loco : locoList)
 		{
@@ -1976,20 +2343,20 @@ namespace Server { namespace Web
 			row.AddChildTag(HtmlTag("td").AddContent(loco.first));
 			row.AddChildTag(HtmlTag("td").AddContent(ProtocolName(locoConfig.GetProtocol())));
 			row.AddChildTag(HtmlTag("td").AddContent(to_string(locoConfig.GetAddress())));
-			const LocoID locoId = locoConfig.GetLocoId();
+			const LocoID locoId = locoConfig.GetLocoID();
 			const string& locoIdString = to_string(locoId);
 			locoArgument["loco"] = locoIdString;
 			if (locoId == LocoNone)
 			{
-				locoArgument["control"] = to_string(locoConfig.GetControlId());
+				locoArgument["control"] = to_string(locoConfig.GetControlID());
 				locoArgument["matchkey"] = locoConfig.GetMatchKey();
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "locoedit_list_0", locoArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "locoedit_0", locoArgument, "locolist")));
 				row.AddChildTag(HtmlTag("td").AddContent("&nbsp;"));
 				row.AddChildTag(HtmlTag("td").AddContent("&nbsp;"));
 			}
 			else
 			{
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "locoedit_list_" + locoIdString, locoArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "locoedit_" + locoIdString, locoArgument, "locolist")));
 				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextDelete, "locoaskdelete_" + locoIdString, locoArgument)));
 				if (loco.second.IsInUse())
 				{
@@ -2004,7 +2371,7 @@ namespace Server { namespace Web
 		}
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(table));
 		content.AddChildTag(HtmlTagButtonCancel());
-		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "locoedit_0"));
+		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "locoedit_0", "locolist"));
 		ReplyHtmlWithHeader(content);
 	}
 
@@ -2020,20 +2387,20 @@ namespace Server { namespace Web
 			const LocoConfig& locoConfig = multipleUnit.second;
 			HtmlTag row("tr");
 			row.AddChildTag(HtmlTag("td").AddContent(multipleUnit.first));
-			const MultipleUnitID multipleUnitId = locoConfig.GetLocoId();
+			const MultipleUnitID multipleUnitId = locoConfig.GetLocoID();
 			const string& multipleUnitIdString = to_string(multipleUnitId);
 			multipleUnitArgument["multipleunit"] = multipleUnitIdString;
 			if (multipleUnitId == LocoNone)
 			{
-				multipleUnitArgument["control"] = to_string(locoConfig.GetControlId());
+				multipleUnitArgument["control"] = to_string(locoConfig.GetControlID());
 				multipleUnitArgument["matchkey"] = locoConfig.GetMatchKey();
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "multipleunitedit_list_" + multipleUnitIdString, multipleUnitArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "multipleunitedit_" + multipleUnitIdString, multipleUnitArgument, "multipleunitlist")));
 				row.AddChildTag(HtmlTag("td").AddContent("&nbsp;"));
 				row.AddChildTag(HtmlTag("td").AddContent("&nbsp;"));
 			}
 			else
 			{
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "multipleunitedit_list_" + multipleUnitIdString, multipleUnitArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "multipleunitedit_" + multipleUnitIdString, multipleUnitArgument, "multipleunitlist")));
 				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextDelete, "multipleunitaskdelete_" + multipleUnitIdString, multipleUnitArgument)));
 				if (multipleUnit.second.IsInUse())
 				{
@@ -2048,7 +2415,7 @@ namespace Server { namespace Web
 		}
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(table));
 		content.AddChildTag(HtmlTagButtonCancel());
-		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "multipleunitedit_0"));
+		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "multipleunitedit_0", "multipleunitlist"));
 		ReplyHtmlWithHeader(content);
 	}
 
@@ -2062,15 +2429,15 @@ namespace Server { namespace Web
 			return;
 		}
 
-		const DataModel::Loco* loco = manager.GetLoco(locoID);
-		if (loco == nullptr)
+		const LocoConfig loco = manager.GetLoco(locoID);
+		if (loco.GetLocoID() != locoID)
 		{
 			ReplyHtmlWithHeaderAndParagraph(Languages::TextLocoDoesNotExist);
 			return;
 		}
 
 		HtmlTag content;
-		const string& locoName = loco->GetName();
+		const string& locoName = loco.GetName();
 		content.AddContent(HtmlTag("h1").AddContent(Languages::TextDeleteLoco));
 		content.AddContent(HtmlTag("p").AddContent(Languages::TextAreYouSureToDelete, locoName));
 		content.AddContent(HtmlTag("form").AddId("editform")
@@ -2092,15 +2459,15 @@ namespace Server { namespace Web
 			return;
 		}
 
-		const DataModel::MultipleUnit* multipleUnit = manager.GetMultipleUnit(multipleUnitID);
-		if (multipleUnit == nullptr)
+		const LocoConfig multipleUnit = manager.GetMultipleUnit(multipleUnitID);
+		if (multipleUnit.GetLocoID() != multipleUnitID)
 		{
 			ReplyHtmlWithHeaderAndParagraph(Languages::TextMultipleUnitDoesNotExist);
 			return;
 		}
 
 		HtmlTag content;
-		const string& multipleUnitName = multipleUnit->GetName();
+		const string& multipleUnitName = multipleUnit.GetName();
 		content.AddContent(HtmlTag("h1").AddContent(Languages::TextDeleteMultipleUnit));
 		content.AddContent(HtmlTag("p").AddContent(Languages::TextAreYouSureToDelete, multipleUnitName));
 		content.AddContent(HtmlTag("form").AddId("editform")
@@ -2115,14 +2482,14 @@ namespace Server { namespace Web
 	void WebClient::HandleLocoDelete(const map<string, string>& arguments)
 	{
 		LocoID locoID = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
-		const DataModel::Loco* loco = manager.GetLoco(locoID);
-		if (loco == nullptr)
+		const LocoConfig loco = manager.GetLoco(locoID);
+		if (loco.GetLocoID() != locoID)
 		{
 			ReplyResponse(ResponseError, Languages::TextLocoDoesNotExist);
 			return;
 		}
 
-		string name = loco->GetName();
+		const string& name = loco.GetName();
 		string result;
 		if (!manager.LocoDelete(locoID, result))
 		{
@@ -2136,14 +2503,14 @@ namespace Server { namespace Web
 	void WebClient::HandleMultipleUnitDelete(const map<string, string>& arguments)
 	{
 		MultipleUnitID multipleUnitID = Utils::Utils::GetIntegerMapEntry(arguments, "multipleunit", MultipleUnitNone);
-		const DataModel::MultipleUnit* multipleUnit = manager.GetMultipleUnit(multipleUnitID);
-		if (multipleUnit == nullptr)
+		const LocoConfig multipleUnit = manager.GetMultipleUnit(multipleUnitID);
+		if (multipleUnit.GetLocoID() != multipleUnitID)
 		{
 			ReplyResponse(ResponseError, Languages::TextMultipleUnitDoesNotExist);
 			return;
 		}
 
-		string name = multipleUnit->GetName();
+		const string& name = multipleUnit.GetName();
 		string result;
 		if (!manager.MultipleUnitDelete(multipleUnitID, result))
 		{
@@ -2488,11 +2855,11 @@ namespace Server { namespace Web
 			{
 				accessoryArgument["control"] = to_string(accessoryConfig.GetControlId());
 				accessoryArgument["matchkey"] = accessoryConfig.GetMatchKey();
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "accessoryedit_list_" + accessoryIdString, accessoryArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "accessoryedit_" + accessoryIdString, accessoryArgument, "accessorylist")));
 			}
 			else
 			{
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "accessoryedit_list_" + accessoryIdString, accessoryArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "accessoryedit_" + accessoryIdString, accessoryArgument, "accessorylist")));
 				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextDelete, "accessoryaskdelete_" + accessoryIdString, accessoryArgument)));
 				if (accessoryConfig.IsInUse())
 				{
@@ -2503,7 +2870,7 @@ namespace Server { namespace Web
 		}
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(table));
 		content.AddChildTag(HtmlTagButtonCancel());
-		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "accessoryedit_0"));
+		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "accessoryedit_0", "accessorylist"));
 		ReplyHtmlWithHeader(content);
 	}
 
@@ -2743,11 +3110,11 @@ namespace Server { namespace Web
 			{
 				switchArgument["control"] = to_string(switchConfig.GetControlId());
 				switchArgument["matchkey"] = switchConfig.GetMatchKey();
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "switchedit_list_" + switchIdString, switchArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "switchedit_" + switchIdString, switchArgument, "switchlist")));
 			}
 			else
 			{
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "switchedit_list_" + switchIdString, switchArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "switchedit_" + switchIdString, switchArgument, "switchlist")));
 				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextDelete, "switchaskdelete_" + switchIdString, switchArgument)));
 				if (switchConfig.IsInUse())
 				{
@@ -2758,7 +3125,7 @@ namespace Server { namespace Web
 		}
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(table));
 		content.AddChildTag(HtmlTagButtonCancel());
-		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "switchedit_0"));
+		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "switchedit_0", "switchlist"));
 		ReplyHtmlWithHeader(content);
 	}
 
@@ -3065,18 +3432,18 @@ namespace Server { namespace Web
 			{
 				feedbackArgument["control"] = to_string(feedbackConfig.GetControlId());
 				feedbackArgument["matchkey"] = feedbackConfig.GetMatchKey();
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "feedbackedit_list_" + feedbackIdString, feedbackArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextImport, "feedbackedit_" + feedbackIdString, feedbackArgument, "feedbacklist")));
 			}
 			else
 			{
-				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "feedbackedit_list_" + feedbackIdString, feedbackArgument)));
+				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "feedbackedit_" + feedbackIdString, feedbackArgument, "feedbacklist")));
 				row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextDelete, "feedbackaskdelete_" + feedbackIdString, feedbackArgument)));
 			}
 			table.AddChildTag(row);
 		}
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(table));
 		content.AddChildTag(HtmlTagButtonCancel());
-		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "feedbackedit_0"));
+		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "feedbackedit_0", "feedbacklist"));
 		ReplyHtmlWithHeader(content);
 	}
 
@@ -3375,13 +3742,13 @@ namespace Server { namespace Web
 		switch (programMode)
 		{
 			case ProgramModeMmPom:
-				content.AddChildTag(HtmlTagInputIntegerWithLabel("addressraw", Languages::TextAddress, 1, 1, 0xFF));
+				content.AddChildTag(HtmlTagInputIntegerWithLabel("addressraw", Languages::TextAddress, 1, 1, 0xFF).AddChildTag(HtmlTagInputText("addresshex", "0x01", HtmlTagInput::StyleReadOnly).AddClass("disabled_integer")));
 				break;
 
 			case ProgramModeMfx:
 			case ProgramModeDccPomLoco:
 			case ProgramModeDccPomAccessory:
-				content.AddChildTag(HtmlTagInputIntegerWithLabel("addressraw", Languages::TextAddress, 1, 1, 0x4000));
+				content.AddChildTag(HtmlTagInputIntegerWithLabel("addressraw", Languages::TextAddress, 1, 1, 0x4000).AddChildTag(HtmlTagInputText("addresshex", "0x01", HtmlTagInput::StyleReadOnly).AddClass("disabled_integer")));
 				break;
 
 			default:
@@ -3391,8 +3758,24 @@ namespace Server { namespace Web
 
 		switch (programMode)
 		{
+			case ProgramModeMm:
+			case ProgramModeMmPom:
+				content.AddChildTag(HtmlTagInputIntegerWithLabel("cvraw", Languages::TextCV, 1, 1, 256).AddChildTag(HtmlTagInputText("cvhex", "0x01", HtmlTagInput::StyleReadOnly).AddClass("disabled_integer")));
+				break;
+
 			case ProgramModeMfx:
-				content.AddChildTag(HtmlTagInputIntegerWithLabel("indexraw", Languages::TextIndex, 0, 0, 0x3F));
+				content.AddChildTag(HtmlTagInputIntegerWithLabel("cvraw", Languages::TextCV, 0, 0, 1023).AddChildTag(HtmlTagInputText("cvhex", "0x00", HtmlTagInput::StyleReadOnly).AddClass("disabled_integer")));
+				break;
+
+			default:
+				content.AddChildTag(HtmlTagInputIntegerWithLabel("cvraw", Languages::TextCV, 1, 1, 1024).AddChildTag(HtmlTagInputText("cvhex", "0x01", HtmlTagInput::StyleReadOnly).AddClass("disabled_integer")));
+				break;
+		}
+
+		switch (programMode)
+		{
+			case ProgramModeMfx:
+				content.AddChildTag(HtmlTagInputIntegerWithLabel("indexraw", Languages::TextIndex, 0, 0, 0x3F).AddChildTag(HtmlTagInputText("indexhex", "0x00", HtmlTagInput::StyleReadOnly).AddClass("disabled_integer")));
 				break;
 
 			default:
@@ -3400,19 +3783,7 @@ namespace Server { namespace Web
 				break;
 		}
 
-		switch (programMode)
-		{
-			case ProgramModeMm:
-			case ProgramModeMmPom:
-				content.AddChildTag(HtmlTagInputIntegerWithLabel("cvraw", Languages::TextCV, 1, 1, 256));
-				break;
-
-			default:
-				content.AddChildTag(HtmlTagInputIntegerWithLabel("cvraw", Languages::TextCV, 1, 1, 1024));
-				break;
-		}
-
-		content.AddChildTag(HtmlTagInputIntegerWithLabel("valueraw", Languages::TextValue, 0, 0, 255));
+		content.AddChildTag(HtmlTagInputIntegerWithLabel("valueraw", Languages::TextValue, 0, 0, 255).AddChildTag(HtmlTagInputText("valuehex", "0x00", HtmlTagInput::StyleReadOnly).AddClass("disabled_integer")));
 
 		content.AddChildTag(HtmlTag("br"));
 		content.AddChildTag(HtmlTagInput8BitValueWithLabel());
@@ -3450,6 +3821,39 @@ namespace Server { namespace Web
 		return content;
 	}
 
+	HtmlTag WebClient::HtmlTagMfxFields(const ControlID controlID) const
+	{
+		HtmlTag content("div");
+		content.AddId("cv_fields_mfx");
+
+		content.AddChildTag(HtmlTagInputIntegerWithLabel("addressmfxraw", Languages::TextAddress, 1, 1, 0x4000).AddChildTag(HtmlTagInputText("addressmfxhex", "0x01", HtmlTagInput::StyleReadOnly).AddClass("disabled_integer")));
+		content.AddChildTag(HtmlTag("br"));
+
+		const Hardware::Capabilities capabilities = manager.GetCapabilities(controlID);
+		/* FIXME: mfx write not implemented yet, so hide the button for now
+		if ((capabilities & Hardware::CapabilityProgramMfxWrite))
+		{
+			HtmlTagButton writeButton(Languages::TextWrite, "programwritemfx");
+			writeButton.AddAttribute("onclick", "onClickProgramWrite('mfx');return false;");
+			writeButton.AddClass("wide_button");
+			content.AddChildTag(writeButton);
+		}*/
+		if ((capabilities & Hardware::CapabilityProgramMfxRead))
+		{
+			HtmlTagButton readButton(Languages::TextRead, "programreadmfx");
+			readButton.AddAttribute("onclick", "onClickProgramReadMfx();return false;");
+			readButton.AddClass("wide_button");
+			content.AddChildTag(readButton);
+			content.AddChildTag(HtmlTag("br"));
+		}
+		content.AddChildTag(HtmlTagInputTextWithLabel("manufacturermfx", Languages::TextManufacturer, "", HtmlTagInput::StyleReadOnly));
+		content.AddChildTag(HtmlTag("br"));
+		content.AddChildTag(HtmlTagInputTextWithLabel("productmfx", Languages::TextProduct, "", HtmlTagInput::StyleReadOnly));
+		content.AddChildTag(HtmlTag("br"));
+		content.AddChildTag(HtmlTagInputTextWithLabel("namemfx", Languages::TextName));
+		return content;
+	}
+
 	void WebClient::HandleCvFields(const map<string, string>& arguments)
 	{
 		ControlID controlID = static_cast<ControlID>(Utils::Utils::GetIntegerMapEntry(arguments, "control", ControlNone));
@@ -3461,14 +3865,10 @@ namespace Server { namespace Web
 	{
 		HtmlTag content;
 		content.AddChildTag(HtmlTagLabel(Languages::TextValue, "valueraw0"));
-		content.AddChildTag(HtmlTagInputBitValue("valueraw7"));
-		content.AddChildTag(HtmlTagInputBitValue("valueraw6"));
-		content.AddChildTag(HtmlTagInputBitValue("valueraw5"));
-		content.AddChildTag(HtmlTagInputBitValue("valueraw4"));
-		content.AddChildTag(HtmlTagInputBitValue("valueraw3"));
-		content.AddChildTag(HtmlTagInputBitValue("valueraw2"));
-		content.AddChildTag(HtmlTagInputBitValue("valueraw1"));
-		content.AddChildTag(HtmlTagInputBitValue("valueraw0"));
+		for (int bit = 7; bit >= 0; --bit)
+		{
+			content.AddChildTag(HtmlTagInputBitValue("valueraw" + to_string(bit)));
+		}
 		return content;
 	}
 
@@ -3490,6 +3890,19 @@ namespace Server { namespace Web
 		{
 			ReplyHtmlWithHeader(HtmlTag("p").AddContent(Languages::TextNoControlSupportsProgramming));
 			return;
+		}
+		std::map<ControlID, string> mfxControls;
+		for (const std::pair<const ControlID, string>& control : controls)
+		{
+			const Hardware::Capabilities capabilities = manager.GetCapabilities(control.first);
+			if ((capabilities & (Hardware::CapabilityProgramMfxRead | Hardware::CapabilityProgramMfxWrite)) != 0)
+			{
+				mfxControls.insert(control);
+			}
+		}
+		if (!mfxControls.empty())
+		{
+			tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("mfx", Languages::TextMfx));
 		}
 		/* FIXME: Tab MM and Tab DCC incomplete
 		unsigned int controlCountMm = 0;
@@ -3536,6 +3949,19 @@ namespace Server { namespace Web
 		rawContent.AddChildTag(programModeSelector);
 		rawContent.AddChildTag(HtmlTagCvFields(controlIdFirst, programMode));
 		programContent.AddChildTag(rawContent);
+
+		if (!mfxControls.empty())
+		{
+			const ControlID mfxControlIdFirst = mfxControls.begin()->first;
+			HtmlTag mfxContent("div");
+			mfxContent.AddId("tab_mfx");
+			mfxContent.AddClass("tab_content");
+			mfxContent.AddClass("narrow_label");
+			mfxContent.AddClass("hidden");
+			mfxContent.AddChildTag(WebClientStatic::HtmlTagControlProgrammer("controlmfx", mfxControls));
+			mfxContent.AddChildTag(HtmlTagMfxFields(mfxControlIdFirst));
+			programContent.AddChildTag(mfxContent);
+		}
 
 		/* FIXME: Tab MM incomplete
 		HtmlTag mmContent("div");
@@ -3626,6 +4052,18 @@ namespace Server { namespace Web
 		ReplyHtmlWithHeaderAndParagraph(Languages::TextProgramDccDirectWrite, cv, value);
 	}
 
+	void WebClient::HandleProgramReadMfx(const map<string, string>& arguments)
+	{
+		const ControlID controlID = static_cast<ControlID>(Utils::Utils::GetIntegerMapEntry(arguments, "control"));
+		const Address address = static_cast<Address>(Utils::Utils::GetIntegerMapEntry(arguments, "addressmfx"));
+		manager.ProgramReadMfx(controlID, address);
+		ReplyHtmlWithHeaderAndParagraph(Languages::TextProgramMfxRead, address, 0, 0);
+	}
+
+	void WebClient::HandleProgramWriteMfx(__attribute__((unused)) const map<string, string>& arguments)
+	{
+	}
+
 	void WebClient::HandleUpdater(const map<string, string>& headers)
 	{
 		Response response;
@@ -3639,9 +4077,30 @@ namespace Server { namespace Web
 			return;
 		}
 
-		unsigned int updateID = Utils::Utils::GetIntegerMapEntry(headers, "Last-Event-ID", 1);
+		unsigned int updateID = Utils::Utils::GetIntegerMapEntry(headers, "Last-Event-ID", 0);
+		// new connection (not a reconnect): send update error only to this client,
+		// delayed so that the client has finished loading the page
+		bool sendUpdateError = false;
+		if (updateID == 0)
+		{
+			updateID = 1;
+			sendUpdateError = server.UpdateAvailable();
+		}
+		const std::chrono::steady_clock::time_point updateErrorTime = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+
 		while(run)
 		{
+			if ((sendUpdateError) && (std::chrono::steady_clock::now() >= updateErrorTime))
+			{
+				sendUpdateError = false;
+				const string error = string("data: command=error;status=") + Languages::GetText(Languages::TextRailControlUpdateAvailable) + "\r\n\r\n";
+				ret = connection->Send(error);
+				if (ret < 0)
+				{
+					return;
+				}
+			}
+
 			string s;
 			bool ok = server.NextUpdate(updateID, s);
 			if (!ok)
@@ -3651,6 +4110,25 @@ namespace Server { namespace Web
 				continue;
 			}
 
+			string reply("id: ");
+			reply += to_string(updateID);
+			reply += "\r\n";
+			reply += s;
+			reply += "\r\n\r\n";
+
+			++updateID;
+
+			ret = connection->Send(reply);
+			if (ret < 0)
+			{
+				return;
+			}
+		}
+
+		// on shutdown send the remaining updates (e.g. the shutdown message) before closing the connection
+		string s;
+		while (server.NextUpdate(updateID, s))
+		{
 			string reply("id: ");
 			reply += to_string(updateID);
 			reply += "\r\n";
@@ -3680,43 +4158,43 @@ namespace Server { namespace Web
 	void WebClient::HandleLoco(const map<string, string>& arguments)
 	{
 		string content;
-		const LocoID locoID = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
-		const ObjectIdentifier locoBaseIdentifier(WebClientStatic::LocoIdToObjectIdentifier(locoID));
+		const LocoID locoBaseID = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
+		const ObjectIdentifier locoBaseIdentifier(WebClientStatic::LocoIdToObjectIdentifier(locoBaseID));
 		if (!locoBaseIdentifier.IsSet())
 		{
 			ReplyHtmlWithHeaderAndParagraph(Languages::TextPleaseSelectLoco);
 			return;
 		}
-		LocoBase* locoBase = manager.GetLocoBase(locoBaseIdentifier);
-		string pic_name = locoBase->GetName();
-		transform(pic_name.begin(), pic_name.end(), pic_name.begin(), ::tolower);
-		pic_name.erase(std::remove_if(pic_name.begin(), pic_name.end(), ::isspace),pic_name.end());
-		string pic_name_html = "<object data=\"/locopics/"+pic_name+".jpg\" class=\"loco_pic\" type=\"image/jpg\"></object>";
-
-		if (locoBase == nullptr)
+		const ObjectType objectType = locoBaseIdentifier.GetObjectType();
+		const ObjectID objectID = locoBaseIdentifier.GetObjectID();
+		const LocoConfig locoConfig = (objectType == ObjectTypeLoco ? manager.GetLoco(objectID) : manager.GetMultipleUnit(objectID)) ;
+		if (locoConfig.GetLocoID() != objectID)
 		{
 			ReplyHtmlWithHeaderAndParagraph(Languages::TextLocoDoesNotExist);
 			return;
 		}
 		HtmlTag container("div");
 		container.AddAttribute("class", "inner_loco");
-		container.AddChildTag(HtmlTag("p").AddId("loconame").AddContent(locoBase->GetName()));
-		unsigned int speed = locoBase->GetSpeed();
+		container.AddChildTag(HtmlTag("p").AddId("loconame").AddContent(locoConfig.GetName()));
+		if (!locoConfig.GetImage().empty())
+		{
+			container.AddChildTag(HtmlTagImage("/images/locos/" + to_string(objectID) + "/", locoConfig.GetName()));
+		}
+		unsigned int speed = locoConfig.GetSpeed();
 		map<string, string> buttonArguments;
-		buttonArguments["loco"] = to_string(locoID);
+		buttonArguments["loco"] = to_string(locoBaseID);
 
-		string id = "locospeed_" + to_string(locoID);
-		container.AddChildTag(HtmlTag("div").AddClass(pic_name).AddId(pic_name).AddContent(pic_name_html));
-		container.AddChildTag(HtmlTagInputSliderLocoSpeed(id, MinSpeed, locoBase->GetMaxSpeed(), speed, locoID));
+		string id = "locospeed_" + to_string(locoBaseID);
+		container.AddChildTag(HtmlTagInputSliderLocoSpeed(id, MinSpeed, locoConfig.GetMaxSpeed(), speed, locoBaseID));
 		buttonArguments["speed"] = to_string(MinSpeed);
 		container.AddChildTag(HtmlTagButtonCommand("0", id + "_0", buttonArguments));
-		buttonArguments["speed"] = to_string(locoBase->GetCreepingSpeed());
+		buttonArguments["speed"] = to_string(locoConfig.GetCreepingSpeed());
 		container.AddChildTag(HtmlTagButtonCommand("I", id + "_1", buttonArguments));
-		buttonArguments["speed"] = to_string(locoBase->GetReducedSpeed());
+		buttonArguments["speed"] = to_string(locoConfig.GetReducedSpeed());
 		container.AddChildTag(HtmlTagButtonCommand("II", id + "_2", buttonArguments));
-		buttonArguments["speed"] = to_string(locoBase->GetTravelSpeed());
+		buttonArguments["speed"] = to_string(locoConfig.GetTravelSpeed());
 		container.AddChildTag(HtmlTagButtonCommand("III", id + "_3", buttonArguments));
-		buttonArguments["speed"] = to_string(locoBase->GetMaxSpeed());
+		buttonArguments["speed"] = to_string(locoConfig.GetMaxSpeed());
 		container.AddChildTag(HtmlTagButtonCommand("IV", id + "_4", buttonArguments));
 		buttonArguments.erase("speed");
 
@@ -3727,7 +4205,7 @@ namespace Server { namespace Web
 		}
 		else
 		{
-			id = "locoedit_" + to_string(locoID);
+			id = "locoedit_" + to_string(locoBaseID);
 		}
 		container.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><circle r=\"7\" cx=\"14\" cy=\"14\" fill=\"black\" /><line x1=\"14\" y1=\"5\" x2=\"14\" y2=\"23\" stroke-width=\"2\" stroke=\"black\" /><line x1=\"9.5\" y1=\"6.2\" x2=\"18.5\" y2=\"21.8\" stroke-width=\"2\" stroke=\"black\" /><line x1=\"6.2\" y1=\"9.5\" x2=\"21.8\" y2=\"18.5\" stroke-width=\"2\" stroke=\"black\" /><line y1=\"14\" x1=\"5\" y2=\"14\" x2=\"23\" stroke-width=\"2\" stroke=\"black\" /><line x1=\"9.5\" y1=\"21.8\" x2=\"18.5\" y2=\"6.2\" stroke-width=\"2\" stroke=\"black\" /><line x1=\"6.2\" y1=\"18.5\" x2=\"21.8\" y2=\"9.5\" stroke-width=\"2\" stroke=\"black\" /><circle r=\"5\" cx=\"14\" cy=\"14\" fill=\"lightgray\" /><circle r=\"4\" cx=\"24\" cy=\"24\" fill=\"black\" /><line x1=\"18\" y1=\"24\" x2=\"30\" y2=\"24\" stroke-width=\"2\" stroke=\"black\" /><line x1=\"28.2\" y1=\"28.2\" x2=\"19.8\" y2=\"19.8\" stroke-width=\"2\" stroke=\"black\" /><line x1=\"24\" y1=\"18\" x2=\"24\" y2=\"30\" stroke-width=\"2\" stroke=\"black\" /><line x1=\"19.8\" y1=\"28.2\" x2=\"28.2\" y2=\"19.8\" stroke-width=\"2\" stroke=\"black\" /><circle r=\"2\" cx=\"24\" cy=\"24\" fill=\"lightgray\" /></svg>", id, buttonArguments));
 		if (locoBaseIdentifier.GetObjectType() == ObjectTypeMultipleUnit)
@@ -3735,15 +4213,15 @@ namespace Server { namespace Web
 			buttonArguments.erase("multipleunit");
 		}
 
-		id = "locoorientation_" + to_string(locoID);
+		id = "locoorientation_" + to_string(locoBaseID);
 		container.AddChildTag(HtmlTagButtonCommandToggle("<svg width=\"36\" height=\"36\">"
 			"<polyline points=\"5,15 31,15 31,23 5,23\" stroke=\"black\" stroke-width=\"0\" fill=\"black\" />"
 			"<polyline points=\"16,8 0,19 16,30\" stroke=\"black\" stroke-width=\"0\" fill=\"black\" class=\"orientation_left\" />"
 			"<polyline points=\"20,8 36,19 20,30\" stroke=\"black\" stroke-width=\"0\" fill=\"black\" class=\"orientation_right\" />"
-			"</svg>", id, locoBase->GetOrientation(), buttonArguments).AddClass("button_orientation"));
+			"</svg>", id, locoConfig.GetOrientation(), buttonArguments).AddClass("button_orientation"));
 
-		id = "locofunction_" + to_string(locoID);
-		std::vector<DataModel::LocoFunctionEntry> functions = locoBase->GetFunctionStates();
+		id = "locofunction_" + to_string(locoBaseID);
+		std::vector<DataModel::LocoFunctionEntry> functions = locoConfig.GetFunctionStates();
 		for (DataModel::LocoFunctionEntry& function : functions)
 		{
 			string nrText(to_string(function.nr));
@@ -3759,9 +4237,8 @@ namespace Server { namespace Web
 					break;
 			}
 		}
-		buttonArguments.erase("function");		
-
-		container.AddChildTag(HtmlTagInputHidden("loco", to_string(locoID)).AddId("loco"));
+		buttonArguments.erase("function");
+		container.AddChildTag(HtmlTagInputHidden("loco", to_string(locoBaseID)).AddId("loco"));
 		ReplyHtmlWithHeader(container);
 	}
 

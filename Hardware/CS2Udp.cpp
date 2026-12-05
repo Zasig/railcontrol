@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -26,20 +26,37 @@ namespace Hardware
 	CS2Udp::CS2Udp(const HardwareParams* params)
 	:	MaerklinCAN(params,
 			"Maerklin Central Station 2 (CS2) UDP / " + params->GetName() + " at IP " + params->GetArg1(),
-			params->GetName()),
-	 	senderConnection(HardwareInterface::logger, params->GetArg1(), CS2SenderPort),
-	 	receiverConnection(HardwareInterface::logger, "0.0.0.0", CS2ReceiverPort)
+			params->GetName(),
+			false),
+		senderConnection(HardwareInterface::logger, params->GetArg1(), CS2SenderPort),
+		receiverConnection(HardwareInterface::logger, "0.0.0.0", CS2ReceiverPort)
 	{
+		// FIXME: 2026-11-18 arg2 (main/secondary device) is not used anymore / can be removed later
+		const_cast<HardwareParams*>(params)->SetArg2("");
+
 		HardwareInterface::logger->Info(Languages::TextStarting, GetFullName());
 
-		if (senderConnection.IsConnected())
-		{
-			HardwareInterface::logger->Info(Languages::TextSenderSocketCreated);
-		}
-		else
+		if (!senderConnection.IsConnected())
 		{
 			HardwareInterface::logger->Error(Languages::TextUnableToCreateUdpSocketForSendingData);
 			SetCommunicationError();
+			return;
+		}
+
+		HardwareInterface::logger->Info(Languages::TextSenderSocketCreated);
+
+		if (!receiverConnection.IsConnected())
+		{
+			HardwareInterface::logger->Error(Languages::TextUnableToCreateUdpSocketForReceivingData);
+			SetCommunicationError();
+			return;
+		}
+
+		if (!receiverConnection.Bind())
+		{
+			HardwareInterface::logger->Error(Languages::TextUnableToBindUdpSocket);
+			SetCommunicationError();
+			return;
 		}
 
 		Init();
@@ -47,7 +64,7 @@ namespace Hardware
 
 	CS2Udp::~CS2Udp()
 	{
-		receiverConnection.Terminate();
+		Stop();
 		HardwareInterface::logger->Info(Languages::TextTerminatingSenderSocket);
 	}
 
@@ -69,17 +86,10 @@ namespace Hardware
 			return;
 		}
 
-		bool ret = receiverConnection.Bind();
-		if (!ret)
-		{
-			HardwareInterface::logger->Error(Languages::TextUnableToBindUdpSocket);
-			SetCommunicationError();
-			return;
-		}
 		unsigned char buffer[CANCommandBufferLength];
 		while(run)
 		{
-			ssize_t datalen = receiverConnection.Receive(buffer, CANCommandBufferLength);
+			ssize_t datalen = receiverConnection.Receive(buffer, CANCommandBufferLength, run);
 			if (!run)
 			{
 				break;

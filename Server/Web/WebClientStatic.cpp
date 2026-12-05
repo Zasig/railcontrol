@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -28,6 +28,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagInputCheckboxWithLabel.h"
 #include "Server/Web/HtmlTagInputHidden.h"
 #include "Server/Web/HtmlTagInputIntegerWithLabel.h"
+#include "Server/Web/HtmlTagInputIpWithLabel.h"
 #include "Server/Web/HtmlTagInputTextWithLabel.h"
 #include "Server/Web/WebClientStatic.h"
 
@@ -40,15 +41,14 @@ using std::vector;
 
 namespace Server { namespace Web
 {
-	HtmlTag WebClientStatic::HtmlTagControlArgument(const unsigned char argNr, const ArgumentType type, const string& value)
+	HtmlTag WebClientStatic::HtmlTagControlArgument(const HardwareType hardwareType, const unsigned char argNr, const ArgumentType type, const string& value)
 	{
 		Languages::TextSelector argumentName;
 		string argumentNumber = "arg" + to_string(argNr);
 		switch (type)
 		{
 			case ArgumentTypeIpAddress:
-				argumentName = Languages::TextIPAddress;
-				break;
+				return HtmlTagInputIpWithLabel(argumentNumber, Languages::TextIPAddress, value.empty() ? DefaultIpAddress(hardwareType) : value);
 
 			case ArgumentTypeSerialPort:
 			{
@@ -56,7 +56,7 @@ namespace Server { namespace Web
 #ifdef __CYGWIN__
 				vector<unsigned char> comPorts;
 				bool ret = Utils::Utils::GetComPorts(comPorts);
-				if (ret == false || comPorts.size() == 0)
+				if (!ret || comPorts.size() == 0)
 				{
 					break;
 				}
@@ -78,19 +78,37 @@ namespace Server { namespace Web
 				return HtmlTagInputIntegerWithLabel(argumentNumber, argumentName, valueInteger, 0, 62);
 			}
 
-			case ArgumentTypeMainSecundary:
+			case ArgumentTypeCS2MS2:
 			{
 				argumentName = Languages::TextDeviceType;
-				map<string,string> mainSecondaryOptions;
-				mainSecondaryOptions["1"] = Languages::Languages::GetText(Languages::Languages::TextSecondaryDevice);
-				mainSecondaryOptions["0"] = Languages::Languages::GetText(Languages::Languages::TextMainDevice);
-				return HtmlTagSelectWithLabel(argumentNumber, argumentName, mainSecondaryOptions, value);
+				map<string,string> cs2ms2Options;
+				cs2ms2Options[to_string(ArgumentTypeCS2MS2CS2MainDevice)] = Languages::Languages::GetText(Languages::Languages::TextCS2MainDevice);
+				cs2ms2Options[to_string(ArgumentTypeCS2MS2CS2SecondaryDevice)] = Languages::Languages::GetText(Languages::Languages::TextCS2SecondaryDevice);
+				cs2ms2Options[to_string(ArgumentTypeCS2MS2MS2Device)] = Languages::Languages::GetText(Languages::Languages::TextMS2Device);
+				cs2ms2Options[to_string(ArgumentTypeCS2MS2NoDevice)] = Languages::Languages::GetText(Languages::Languages::TextNoDevice);
+				return HtmlTagSelectWithLabel(argumentNumber, argumentName, cs2ms2Options, value);
 			}
 
 			default:
 				return HtmlTag();
 		}
 		return HtmlTagInputTextWithLabel(argumentNumber, argumentName, value);
+	}
+
+	string WebClientStatic::DefaultIpAddress(const HardwareType hardwareType)
+	{
+		switch (hardwareType)
+		{
+			case HardwareTypeCS2Tcp:
+			case HardwareTypeCS2Udp:
+				return "192.168.1.53";
+
+			case HardwareTypeZ21:
+				return "192.168.0.111";
+
+			default:
+				return "";
+		}
 	}
 
 	HtmlTag WebClientStatic::HtmlTagControlArguments(const HardwareType hardwareType, const string& arg1, const string& arg2, const string& arg3, const string& arg4, const string& arg5)
@@ -101,23 +119,23 @@ namespace Server { namespace Web
 		Hardware::HardwareHandler::ArgumentTypesOfHardwareTypeAndHint(hardwareType, argumentTypes, hint);
 		if (argumentTypes.count(1) == 1)
 		{
-			div.AddChildTag(HtmlTagControlArgument(1, argumentTypes.at(1), arg1));
+			div.AddChildTag(HtmlTagControlArgument(hardwareType, 1, argumentTypes.at(1), arg1));
 		}
 		if (argumentTypes.count(2) == 1)
 		{
-			div.AddChildTag(HtmlTagControlArgument(2, argumentTypes.at(2), arg2));
+			div.AddChildTag(HtmlTagControlArgument(hardwareType, 2, argumentTypes.at(2), arg2));
 		}
 		if (argumentTypes.count(3) == 1)
 		{
-			div.AddChildTag(HtmlTagControlArgument(3, argumentTypes.at(3), arg3));
+			div.AddChildTag(HtmlTagControlArgument(hardwareType, 3, argumentTypes.at(3), arg3));
 		}
 		if (argumentTypes.count(4) == 1)
 		{
-			div.AddChildTag(HtmlTagControlArgument(4, argumentTypes.at(4), arg4));
+			div.AddChildTag(HtmlTagControlArgument(hardwareType, 4, argumentTypes.at(4), arg4));
 		}
 		if (argumentTypes.count(5) == 1)
 		{
-			div.AddChildTag(HtmlTagControlArgument(5, argumentTypes.at(5), arg5));
+			div.AddChildTag(HtmlTagControlArgument(hardwareType, 5, argumentTypes.at(5), arg5));
 		}
 		if (hint.size() > 0)
 		{
@@ -369,7 +387,12 @@ namespace Server { namespace Web
 		{
 			return HtmlTagInputHidden("s_" + name, to_string(controlIdFirst));
 		}
-		return HtmlTagSelectWithLabel(name, Languages::TextControl, controls, controlIdFirst).AddAttribute("onchange", "loadProgramModeSelector();");
+		HtmlTagSelectWithLabel controlSelector(name, Languages::TextControl, controls, controlIdFirst);
+		if ((name.size() >= 3) && (name.compare(name.size() - 3, 3, "raw") == 0))
+		{
+			controlSelector.AddAttribute("onchange", "loadProgramModeSelector();");
+		}
+		return controlSelector;
 	}
 
 	vector<ObjectID> WebClientStatic::InterpretSlaveData(const string& prefix, const map<string, string>& arguments)

@@ -484,6 +484,10 @@ label {
 	display: inline-block;
 }
 
+.div_delay {
+	position: relative;
+}
+
 .function_line label {
 	width: 40px;
 }
@@ -492,8 +496,8 @@ label {
 	width: 80px;
 }
 
-.function_line .integer {
-	width: 30px;
+.function_line {
+	white-space: nowrap;
 }
 
 .narrow_label label {
@@ -506,11 +510,23 @@ label {
 }
 
 .integer {
-	width: 40px;
+	width: 50px;
+	text-align: right;
+}
+
+.disabled_integer {
+	width: 50px;
+	background-color: lightgray;
+	border: solid 1px black;
+	text-align: right;
 }
 
 .checkbox {
 	width: 15px;
+}
+
+.ip_invalid {
+	background-color: #f88;
 }
 
 input {
@@ -608,12 +624,18 @@ input {
 
 .dropdown.show {
 	width: 100%;
+	z-index: 10;
 }
 
 .dropdown.show .dropdownentry {
 	height: 14px;
 	padding: 4px;
 	width: calc(100% - 10px);
+}
+
+.loco_selector .dropdown.show .dropdownentry {
+	height: auto;
+	min-height: 14px;
 }
 
 .status {
@@ -1005,4 +1027,8 @@ button:active {
 .loco_pic {
 	max-width: 250px;
 	aspect-ratio: 2 / 1;
+}
+img {
+	width: 235px;
+	height: 100px;
 }

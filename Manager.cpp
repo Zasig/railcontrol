@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -18,10 +18,12 @@ along with RailControl; see the file LICENCE. If not see
 <http://www.gnu.org/licenses/>.
 */
 
-#include <future>
+#include <chrono>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <unistd.h>
 
 #include "DataModel/LayoutItem.h"
@@ -49,7 +51,6 @@ using std::map;
 using std::pair;
 using std::to_string;
 using std::string;
-using std::stringstream;
 using std::vector;
 using Storage::TransactionGuard;
 using Storage::StorageHandler;
@@ -57,7 +58,8 @@ using Storage::StorageParams;
 
 Manager::Manager(Config& config)
 :	logger(Logger::Logger::GetLogger(Languages::GetText(Languages::TextManager))),
- 	boosterState(BoosterStateStop),
+	boosterState(BoosterStateStop),
+	lastMfxSid(0),
 	storage(nullptr),
 	startupInitLocos(StartupInitLocosAll),
 	defaultAccessoryDuration(DataModel::DefaultAccessoryPulseDuration),
@@ -70,6 +72,8 @@ Manager::Manager(Config& config)
 	debounceRun(false),
 	controlCheckerRun(false),
 	initLocosDone(false),
+	initLocosRun(true),
+	initLocosRequested(false),
 	serverEnabled(false),
 	unknownControl(Languages::GetText(Languages::TextControlDoesNotExist)),
 	unknownLoco(Languages::GetText(Languages::TextLocoDoesNotExist)),
@@ -101,6 +105,7 @@ Manager::Manager(Config& config)
 	executeAccessory = Utils::Utils::StringToBool(storage->GetSetting("ExecuteAccessory"), true);
 	selectRouteApproach = static_cast<DataModel::SelectRouteApproach>(Utils::Integer::StringToInteger(storage->GetSetting("SelectRouteApproach")));
 	nrOfTracksToReserve = static_cast<DataModel::Loco::NrOfTracksToReserve>(Utils::Integer::StringToInteger(storage->GetSetting("NrOfTracksToReserve"), 2));
+	lastMfxSid = static_cast<Address>(Utils::Integer::StringToInteger(storage->GetSetting("LastMfxSid"), 0));
 
     controls[ControlIdWebServer] = new Server::Web::WebServer(*this, config.getStringValue("webserveraddress", "any"), config.getIntValue("webserverport", 8082));
 
@@ -110,9 +115,12 @@ Manager::Manager(Config& config)
 		serverEnabled = true;
 	}
 
-	if (config.getBoolValue("cs2server", false))
+	const bool cs2server = config.getBoolValue("cs2server", false);
+	const bool cs2tcpserver = config.getBoolValue("cs2tcpserver", cs2server);
+	const bool cs2udpserver = config.getBoolValue("cs2udpserver", cs2server);
+	if (cs2tcpserver || cs2udpserver)
 	{
-		controls[ControlIdCS2Server] = new Server::CS2::CS2Server(*this);
+		controls[ControlIdCS2Server] = new Server::CS2::CS2Server(*this, cs2tcpserver, cs2udpserver);
 		serverEnabled = true;
 	}
 
@@ -227,7 +235,9 @@ Manager::Manager(Config& config)
 	controlCheckerThread = std::thread(&Manager::ControlCheckerWorker, this);
 
 	run = true;
-	InitLocos();
+	// InitLocos can take a long time (and may block on hardware),
+	// so do not block the constructor
+	initLocosThread = std::thread(InitLocosStatic, this);
 }
 
 Manager::~Manager()
@@ -237,23 +247,44 @@ Manager::~Manager()
 		Utils::Utils::SleepForSeconds(1);
 	}
 
-	controlCheckerRun = false;
+	{
+		std::lock_guard<std::mutex> lock(workerMutex);
+		controlCheckerRun = false;
+		debounceRun = false;
+	}
+	workerCondition.notify_all();
 	controlCheckerThread.join();
-
-	debounceRun = false;
 	debounceThread.join();
 
 	Booster(ControlTypeInternal, BoosterStateStop);
 
 	run = false;
 	{
+		std::lock_guard<std::mutex> lock(initLocosMutex);
+		initLocosRun = false;
+	}
+	initLocosCondition.notify_one();
+	if (initLocosThread.joinable())
+	{
+		initLocosThread.join();
+	}
+
+	{
+		// Stop all controls in parallel, each Stop() can take about one second (select/receive timeouts)
 		std::lock_guard<std::mutex> guard(controlMutex);
-		for (auto& control : controls)
+		std::vector<std::thread> stopThreads;
+		stopThreads.reserve(controls.size());
+		for (std::pair<const ControlID,ControlInterface*>& control : controls)
 		{
-			control.second->Stop();
+			ControlInterface* controlInterface = control.second;
+			stopThreads.emplace_back([controlInterface] { controlInterface->Stop(); });
+		}
+		for (std::thread& stopThread : stopThreads)
+		{
+			stopThread.join();
 		}
 	}
-	Utils::Utils::SleepForSeconds(1);
+
 	{
 		std::lock_guard<std::mutex> guard(controlMutex);
 		for (auto& control : controls)
@@ -340,13 +371,51 @@ void Manager::Booster(const ControlType controlType, const BoosterState state)
 		}
 	}
 
-	if (boosterState != BoosterStateGo || initLocosDone)
+	if (boosterState != BoosterStateGo)
 	{
 		return;
 	}
 
-	__attribute__((unused)) auto r = std::async(std::launch::async, InitLocosStatic, this);
-	initLocosDone = true;
+	// Init locos once again after the booster has been turned on for the first time
+	{
+		std::lock_guard<std::mutex> lock(initLocosMutex);
+		if (initLocosDone)
+		{
+			return;
+		}
+		initLocosDone = true;
+		initLocosRequested = true;
+	}
+	initLocosCondition.notify_one();
+}
+
+void Manager::RequestInitLocos()
+{
+	{
+		std::lock_guard<std::mutex> lock(initLocosMutex);
+		initLocosRequested = true;
+	}
+	initLocosCondition.notify_one();
+}
+
+void Manager::InitLocosWorker()
+{
+	while (true)
+	{
+		{
+			std::unique_lock<std::mutex> lock(initLocosMutex);
+			while ((!initLocosRequested) && (initLocosRun))
+			{
+				initLocosCondition.wait(lock);
+			}
+			if (!initLocosRun)
+			{
+				return;
+			}
+			initLocosRequested = false;
+		}
+		InitLocos();
+	}
 }
 
 void Manager::InitLocos()
@@ -356,36 +425,66 @@ void Manager::InitLocos()
 		return;
 	}
 	Utils::Utils::SleepForSeconds(1);
-	map<string,LocoID> locoIds = LocoIdsByName();
-	for (auto locoId : locoIds)
+	map<string,LocoID> locoNames = LocoIdsByName();
+	for (auto locoName : locoNames)
 	{
 		if (!run)
 		{
 			return;
 		}
-		Loco* loco = GetLoco(locoId.second);
-		if (!loco)
+
+		ControlID controlID;
+		LocoID locoID = locoName.second;
+		LocoType locoType;
+		Protocol protocol;
+		Address address;
+		Address serverAddress;
+		std::string name;
+		Speed speed;
+		Orientation orientation;
+		std::vector<DataModel::LocoFunctionEntry> functions;
 		{
-			continue;
+			const Loco* loco = GetLocoInternal(locoID);
+			if (!loco)
+			{
+				continue;
+			}
+			controlID = loco->GetControlID();
+			locoType = loco->GetLocoType();
+			protocol = loco->GetProtocol();
+			address = loco->GetAddress();
+			serverAddress = loco->GetServerAddress();
+			name = loco->GetName();
+			speed = loco->GetSpeed();
+			orientation = loco->GetOrientation();
+			functions = loco->GetFunctionStates();
 		}
 
-		if (GetStartupInitLocos() == StartupInitLocosSpeed)
+		switch (GetStartupInitLocos())
 		{
-			std::lock_guard<std::mutex> guard(controlMutex);
-			for (auto& control : controls)
+			case StartupInitLocosSpeed:
 			{
-				control.second->LocoBaseSpeed(ControlTypeInternal, loco, loco->GetSpeed());
-				control.second->LocoBaseOrientation(ControlTypeInternal, loco, loco->GetOrientation());
+				std::lock_guard<std::mutex> guard(controlMutex);
+				for (auto& control : controls)
+				{
+					control.second->LocoBaseSpeed(ControlTypeInternal, controlID, locoID, locoType, protocol, address, serverAddress, name, speed);
+					control.second->LocoBaseOrientation(ControlTypeInternal, controlID, locoID, locoType, protocol, address, serverAddress, name, orientation);
+				}
+				break;
 			}
-		}
-		else
-		{
-			std::vector<DataModel::LocoFunctionEntry> functions = loco->GetFunctionStates();
-			std::lock_guard<std::mutex> guard(controlMutex);
-			for (auto& control : controls)
+
+			case StartupInitLocosAll:
 			{
-				control.second->LocoBaseSpeedOrientationFunctions(loco, loco->GetSpeed(), loco->GetOrientation(), functions);
+				std::lock_guard<std::mutex> guard(controlMutex);
+				for (auto& control : controls)
+				{
+					control.second->LocoBaseSpeedOrientationFunctionStates(controlID, locoID, locoType, protocol, address, serverAddress, name, speed, orientation, functions);
+				}
+				break;
 			}
+
+			case StartupInitLocosNone:
+				break;
 		}
 		Utils::Utils::SleepForMilliseconds(10);
 	}
@@ -638,21 +737,124 @@ string Manager::GetLocoList() const
 {
 	string out;
 	std::lock_guard<std::mutex> guard(locoMutex);
-	for (auto& loco : locos)
+	for (auto& l : locos)
 	{
-		Loco* l = loco.second;
-		out += to_string(l->GetID()) + ";";
-		out += to_string(l->GetSpeed()) + ";";
-		out += to_string(l->GetOrientation()) + ";";
-		out += to_string(l->GetTrackId()) + ";";
-		out += l->GetName() + "\n";
+		Loco* loco = l.second;
+		out += to_string(loco->GetID()) + ";";
+		out += to_string(loco->GetSpeed()) + ";";
+		out += to_string(loco->GetOrientation()) + ";";
+		out += to_string(loco->GetTrackId()) + ";";
+		out += loco->GetName() + "\n";
 	}
 	return out;
 }
 
-Loco* Manager::GetLoco(const LocoID locoID) const
+size_t Manager::NumberOfLocos() const
 {
 	std::lock_guard<std::mutex> guard(locoMutex);
+	return locos.size();
+}
+
+const LocoConfig Manager::GetLoco(const LocoID locoID) const
+{
+	std::lock_guard<std::mutex> guard(locoMutex);
+	const Loco* loco = GetLocoInternal(locoID);
+	if (!loco)
+	{
+		return LocoConfig(LocoTypeNone);
+	}
+	return LocoConfig(*loco);
+}
+
+const LocoConfig Manager::GetLocoByName(const string& name) const
+{
+	std::lock_guard<std::mutex> guard(locoMutex);
+	for (const auto& l : locos)
+	{
+		const Loco* loco = l.second;
+		if (loco->GetName() == name)
+		{
+			return LocoConfig(*loco);
+		}
+	}
+	return LocoConfig(LocoTypeNone);
+}
+
+LocoConfig Manager::GetLocoByMfxUid(const uint32_t mfxUid) const
+{
+	std::lock_guard<std::mutex> guard(locoMutex);
+	for (const auto& entry : locos)
+	{
+		const Loco* loco = entry.second;
+		if (loco->GetMfxUid() == mfxUid)
+		{
+			return LocoConfig(*loco);
+		}
+	}
+	return LocoConfig(LocoTypeNone);
+}
+
+DataModel::ObjectIdentifier Manager::GetLocoByDccAddress(const Address address) const
+{
+	std::lock_guard<std::mutex> guard(locoMutex);
+	for (const auto& entry : locos)
+	{
+		const Loco* loco = entry.second;
+		if (loco->GetAddress() != address)
+		{
+			continue;
+		}
+
+		switch (loco->GetProtocol())
+		{
+			case ProtocolDCC:
+			case ProtocolDCC14:
+			case ProtocolDCC28:
+			case ProtocolDCC128:
+				return DataModel::ObjectIdentifier(ObjectTypeLoco, loco->GetID());
+
+			default:
+				continue;
+		}
+	}
+	return DataModel::ObjectIdentifier();
+}
+
+Address Manager::GetFreeMfxSid()
+{
+	++lastMfxSid;
+	if (storage)
+	{
+		TransactionGuard storageGuard(storage);
+		storage->SaveSetting("LastMfxSid", to_string(lastMfxSid));
+	}
+	return lastMfxSid;;
+}
+
+string Manager::GetLocoImage(const LocoID locoID) const
+{
+	std::lock_guard<std::mutex> guard(locoMutex);
+	const Loco* loco = GetLocoInternal(locoID);
+	if (!loco)
+	{
+		return string();
+	}
+	return loco->GetImage();
+}
+
+const string& Manager::GetLocoName(const LocoID locoID) const
+{
+	std::lock_guard<std::mutex> guard(locoMutex);
+	const Loco* loco = GetLocoInternal(locoID);
+	if (!loco)
+	{
+		return unknownLoco;
+	}
+	return loco->GetName();
+}
+
+Loco* Manager::GetLocoInternal(const LocoID locoID) const
+{
 	if (locos.count(locoID) != 1)
 	{
 		return nullptr;
@@ -660,12 +862,12 @@ Loco* Manager::GetLoco(const LocoID locoID) const
 	return locos.at(locoID);
 }
 
-LocoConfig Manager::GetLocoOfConfigByMatchKey(const ControlID controlId, const string& matchKey) const
+const LocoConfig Manager::GetLocoOfConfigByMatchKey(const ControlID controlId, const string& matchKey) const
 {
 	ControlInterface* control = GetControl(controlId);
 	if (!control)
 	{
-		return LocoConfig(LocoTypeLoco);
+		return LocoConfig(LocoTypeNone);
 	}
 	return control->GetLocoByMatchKey(matchKey);
 }
@@ -673,12 +875,12 @@ LocoConfig Manager::GetLocoOfConfigByMatchKey(const ControlID controlId, const s
 Loco* Manager::GetLocoByMatchKey(const ControlID controlId, const string& matchKey) const
 {
 	std::lock_guard<std::mutex> guard(locoMutex);
-	for (auto& loco : locos)
+	for (auto& l : locos)
 	{
-		Loco* locoConfig = loco.second;
-		if (locoConfig->GetControlID() == controlId && locoConfig->GetMatchKey().compare(matchKey) == 0)
+		Loco* loco = l.second;
+		if (loco->GetControlID() == controlId && loco->GetMatchKey().compare(matchKey) == 0)
 		{
-			return loco.second;
+			return loco;
 		}
 	}
 	return nullptr;
@@ -686,7 +888,8 @@ Loco* Manager::GetLocoByMatchKey(const ControlID controlId, const string& matchK
 
 void Manager::LocoRemoveMatchKey(const LocoID locoId)
 {
-	Loco* loco = GetLoco(locoId);
+	std::lock_guard<std::mutex> guard(locoMutex);
+	Loco* loco = GetLocoInternal(locoId);
 	if (!loco)
 	{
 		return;
@@ -696,7 +899,8 @@ void Manager::LocoRemoveMatchKey(const LocoID locoId)
 
 void Manager::LocoReplaceMatchKey(const LocoID locoId, const std::string& newMatchKey)
 {
-	Loco* loco = GetLoco(locoId);
+	std::lock_guard<std::mutex> guard(locoMutex);
+	Loco* loco = GetLocoInternal(locoId);
 	if (!loco)
 	{
 		return;
@@ -714,37 +918,45 @@ const map<string,LocoConfig> Manager::GetUnmatchedLocosOfControl(const ControlID
 		return out;
 	}
 	out = control->GetUnmatchedLocos(matchKey);
-	out[""].SetName("");
+	out.emplace("", LocoTypeNone);
 	return out;
 }
 
-Loco* Manager::GetLoco(const ControlID controlID, const Protocol protocol, const Address address) const
+Loco* Manager::GetLocoInternal(const ControlID controlID, const Protocol protocol, const Address address) const
 {
-	std::lock_guard<std::mutex> guard(locoMutex);
-	for (auto& loco : locos)
+	for (auto& l : locos)
 	{
-		if (loco.second->GetControlID() == controlID
-			&& loco.second->GetProtocol() == protocol
-			&& loco.second->GetAddress() == address)
+		Loco* loco = l.second;
+		if (loco->GetControlID() == controlID
+			&& loco->GetProtocol() == protocol
+			&& loco->GetAddress() == address)
 		{
-			return loco.second;
+			return loco;
 		}
 	}
 	return nullptr;
 }
 
-Loco* Manager::GetLoco(const Protocol protocol, const Address address) const
+Loco* Manager::GetLocoInternal(const Protocol protocol, const Address address) const
 {
-	std::lock_guard<std::mutex> guard(locoMutex);
-	for (auto& loco : locos)
+	for (auto& l : locos)
 	{
-		if (loco.second->GetProtocol() == protocol
-			&& loco.second->GetAddress() == address)
+		Loco* loco = l.second;
+		if ((loco->GetProtocol() == protocol)
+			&& (loco->GetAddress() == address))
 		{
-			return loco.second;
+			return loco;
 		}
 	}
 	return nullptr;
+}
+
+LocoBase* Manager::GetLocoBaseInternal(const DataModel::ObjectIdentifier& locoBaseIdentifier) const
+{
+	// FIXME: this method should be removed
+	return locoBaseIdentifier.GetObjectType() == ObjectTypeLoco
+		? static_cast<DataModel::LocoBase*>(GetLocoInternal(locoBaseIdentifier.GetObjectID()))
+		: static_cast<DataModel::LocoBase*>(GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID()));
 }
 
 const map<string,LocoID> Manager::LocoBaseListFree() const
@@ -752,35 +964,38 @@ const map<string,LocoID> Manager::LocoBaseListFree() const
 	map<string,LocoID> out;
 	{
 		std::lock_guard<std::mutex> guard(locoMutex);
-		for (auto& loco : locos)
+		for (auto& l : locos)
 		{
-			if (!loco.second->IsInUse())
+			Loco* loco = l.second;
+			if (!loco->IsInUse())
 			{
-				out[loco.second->GetName()] = loco.second->GetID();
+				out[loco->GetName()] = loco->GetID();
 			}
 		}
 	}
 	{
 		std::lock_guard<std::mutex> guard(multipleUnitMutex);
-		for (auto& multipleUnit : multipleUnits)
+		for (auto& m : multipleUnits)
 		{
-			if (!multipleUnit.second->IsInUse())
+			MultipleUnit* multipleUnit = m.second;
+			if (!multipleUnit->IsInUse())
 			{
-				out[multipleUnit.second->GetName()] = multipleUnit.second->GetID() + MultipleUnitIdPrefix;
+				out[multipleUnit->GetName()] = multipleUnit->GetID() + MultipleUnitIdPrefix;
 			}
 		}
 	}
 	return out;
 }
 
-const map<string,DataModel::LocoConfig> Manager::LocoConfigByName() const
+const map<string,DataModel::LocoConfig> Manager::LocoConfigsByName() const
 {
 	map<string,DataModel::LocoConfig> out;
 	{
 		std::lock_guard<std::mutex> guard(locoMutex);
-		for (auto& loco : locos)
+		for (auto& l : locos)
 		{
-			out[loco.second->GetName()] = *(loco.second);
+			Loco* loco = l.second;
+			out.emplace(loco->GetName(), *loco);
 		}
 	}
 	std::lock_guard<std::mutex> guard(controlMutex);
@@ -797,76 +1012,98 @@ const map<string,LocoID> Manager::LocoIdsByName() const
 	map<string,LocoID> out;
 	{
 		std::lock_guard<std::mutex> guard(locoMutex);
-		for (auto& loco : locos)
+		for (auto& l : locos)
 		{
-			Loco* locoEntry = loco.second;
-			out[locoEntry->GetName()] = locoEntry->GetID();
+			Loco* loco = l.second;
+			out.emplace(loco->GetName(), loco->GetID());
 		}
 	}
 	return out;
 }
 
-bool Manager::LocoSave(LocoID locoID,
-	const string& name,
-	const ControlID controlID,
-	const std::string& matchKey,
-	const Protocol protocol,
-	const Address address,
-	const Address serverAddress,
-	const Length length,
-	const bool pushpull,
-	const Speed maxSpeed,
-	const Speed travelSpeed,
-	const Speed reducedSpeed,
-	const Speed creepingSpeed,
-	const Propulsion propulsion,
-	const TrainType type,
-	const std::vector<DataModel::LocoFunctionEntry>& locoFunctions,
-	string& result)
+const vector<std::pair<MfxUid,Address>> Manager::LocoMfxUidsSids(const ControlID controlID) const
 {
-	if (!CheckControlLocoProtocolAddress(controlID, protocol, address, result))
+	vector<std::pair<MfxUid,Address>> out;
+	{
+		std::lock_guard<std::mutex> guard(locoMutex);
+		for (const std::pair<const LocoID,DataModel::Loco*>& l : locos)
+		{
+			Loco* loco = l.second;
+			if ((loco->GetProtocol() == ProtocolMFX)
+				&& (loco->GetAddress() != AddressNone)
+				&& (loco->GetControlID() == controlID))
+			{
+				out.emplace_back(loco->GetMfxUid(), loco->GetAddress());
+			}
+		}
+	}
+	return out;
+}
+
+bool Manager::LocoSave(const DataModel::LocoConfig& locoConfig, string& result)
+{
+	if ((!CheckControlLocoProtocolAddress(locoConfig.GetControlID(), locoConfig.GetProtocol(), locoConfig.GetAddress(), result)))
 	{
 		return false;
 	}
 
-	Loco* loco = GetLoco(locoID);
-	if (!loco)
+	LocoID locoID = locoConfig.GetLocoID();
+	const string& name = locoConfig.GetName();
+	const string newName = CheckObjectName(multipleUnits, multipleUnitMutex, MultipleUnitNone, CheckObjectName(locos, locoMutex, locoID, name.empty() ? Languages::GetText(Languages::TextLoco) : name));
+
 	{
-		loco = CreateAndAddObject(locos, locoMutex);
+		std::lock_guard<std::mutex> guard(locoMutex);
+		Loco* loco = GetLocoInternal(locoID);
+		if (!loco)
+		{
+			loco = CreateAndAddObject(locos);
+		}
+
+		if (!loco)
+		{
+			result = Languages::GetText(Languages::TextUnableToAddLoco);
+			return false;
+		}
+
+		// if we have a new object we have to update locoID
+		locoID = loco->GetID();
+
+		loco->SetName(newName);
+		loco->SetControlID(locoConfig.GetControlID());
+		loco->SetMatchKey(locoConfig.GetMatchKey());
+		loco->SetProtocol(locoConfig.GetProtocol());
+		loco->SetAddress(locoConfig.GetAddress());
+		if ((locoConfig.GetMfxUid() != 0))
+		{
+			loco->SetMfxUid(locoConfig.GetMfxUid());
+		}
+		loco->SetServerAddress(locoConfig.GetServerAddress());
+		loco->SetLength(locoConfig.GetLength());
+		loco->SetPushpull(locoConfig.GetPushpull());
+		loco->SetMaxSpeed(locoConfig.GetMaxSpeed());
+		loco->SetTravelSpeed(locoConfig.GetTravelSpeed());
+		loco->SetReducedSpeed(locoConfig.GetReducedSpeed());
+		loco->SetCreepingSpeed(locoConfig.GetCreepingSpeed());
+		loco->SetPropulsion(locoConfig.GetPropulsion());
+		loco->SetTrainType(locoConfig.GetTrainType());
+		if ((!locoConfig.GetImage().empty()))
+		{
+			loco->SetImage(locoConfig.GetImage());
+		}
+		if ((!locoConfig.GetCs2Image().empty()))
+		{
+			loco->SetCs2Image(locoConfig.GetCs2Image());
+		}
+		loco->ConfigureFunctions(locoConfig.GetFunctionStates());
+
+		// save in db
+		LocoSave(loco);
 	}
-
-	if (!loco)
-	{
-		result = Languages::GetText(Languages::TextUnableToAddLoco);
-		return false;
-	}
-
-	// if we have a new object we have to update locoID
-	locoID = loco->GetID();
-
-	loco->SetName(CheckObjectName(multipleUnits, multipleUnitMutex, MultipleUnitNone, CheckObjectName(locos, locoMutex, locoID, name.size() == 0 ? Languages::GetText(Languages::TextLoco) : name)));
-	loco->SetControlID(controlID);
-	loco->SetMatchKey(matchKey);
-	loco->SetProtocol(protocol);
-	loco->SetAddress(address);
-	loco->SetServerAddress(serverAddress);
-	loco->SetLength(length);
-	loco->SetPushpull(pushpull);
-	loco->SetMaxSpeed(maxSpeed);
-	loco->SetTravelSpeed(travelSpeed);
-	loco->SetReducedSpeed(reducedSpeed);
-	loco->SetCreepingSpeed(creepingSpeed);
-	loco->SetPropulsion(propulsion);
-	loco->SetTrainType(type);
-	loco->ConfigureFunctions(locoFunctions);
-
-	// save in db
-	LocoSave(loco);
 
 	std::lock_guard<std::mutex> guard(controlMutex);
-	for (auto& control : controls)
+	for (const std::pair<const ControlID,ControlInterface*>& control : controls)
 	{
-		control.second->LocoSettings(locoID, name, matchKey);
+		control.second->LocoSettings(locoID, name, locoConfig.GetMatchKey());
 	}
 	return true;
 }
@@ -935,38 +1172,79 @@ bool Manager::LocoProtocolAddress(const LocoID locoID, ControlID& controlID, Pro
 	return true;
 }
 
-bool Manager::LocoBaseSpeed(const ControlType controlType,
-	LocoBase* loco,
+void Manager::LocoSpeed(const ControlType controlType,
+	const ControlID controlID,
+	const Protocol protocol,
+	const Address address,
 	const Speed speed)
 {
-	if (!loco)
+	LocoID locoID;
+	LocoType locoType;
+	Address serverAddress;
+	std::string name;
+	Speed newSpeed;
 	{
-		return false;
+		std::lock_guard<std::mutex> guard(locoMutex);
+		DataModel::Loco* loco = GetLocoInternal(controlID, protocol, address);
+		if (!loco)
+		{
+			return;
+		}
+
+		const bool change = LocoBaseSpeedInternal(loco, speed);
+		if (!change)
+		{
+			return;
+		}
+
+		locoID = loco->GetID();
+		locoType = loco->GetLocoType();
+		serverAddress = loco->GetServerAddress();
+		name = loco->GetName();
+		newSpeed = loco->GetSpeed();
 	}
-	Speed newSpeed = speed;
-	if (speed > MaxSpeed)
+	LocoBasePublishSpeed(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, newSpeed);
+}
+
+void Manager::LocoSpeed(const ControlType controlType,
+	const Protocol protocol,
+	const Address address,
+	const Speed speed)
+{
+	ControlID controlID;
+	LocoID locoID;
+	LocoType locoType;
+	Address serverAddress;
+	std::string name;
+	Speed newSpeed;
 	{
-		newSpeed = MaxSpeed;
+		std::lock_guard<std::mutex> guard(locoMutex);
+		DataModel::Loco* loco = GetLocoInternal(protocol, address);
+		if (!loco)
+		{
+			return;
+		}
+
+		const bool change = LocoBaseSpeedInternal(loco, speed);
+		if (!change)
+		{
+			return;
+		}
+
+		controlID = loco->GetControlID();
+		locoID = loco->GetID();
+		locoType = loco->GetLocoType();
+		serverAddress = loco->GetServerAddress();
+		name = loco->GetName();
+		newSpeed = loco->GetSpeed();
 	}
-	const string& locoName = loco->GetName();
-	logger->Info(Languages::TextLocoSpeedIs, locoName, newSpeed);
-	const Speed oldSpeed = loco->GetSpeed();
-	if (oldSpeed == newSpeed)
-	{
-		return true;
-	}
-	loco->SetSpeed(newSpeed);
-	std::lock_guard<std::mutex> guard(controlMutex);
-	for (auto& control : controls)
-	{
-		control.second->LocoBaseSpeed(controlType, loco, newSpeed);
-	}
-	return true;
+	LocoBasePublishSpeed(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, newSpeed);
 }
 
 Speed Manager::LocoSpeed(const LocoID locoID) const
 {
-	Loco* loco = GetLoco(locoID);
+	std::lock_guard<std::mutex> guard(locoMutex);
+	const Loco* loco = GetLocoInternal(locoID);
 	if (!loco)
 	{
 		return MinSpeed;
@@ -974,93 +1252,176 @@ Speed Manager::LocoSpeed(const LocoID locoID) const
 	return loco->GetSpeed();
 }
 
-void Manager::LocoBaseOrientation(const ControlType controlType,
-	LocoBase* loco,
-	Orientation orientation)
+void Manager::LocoOrientation(const ControlType controlType,
+	const ControlID controlID,
+	const Protocol protocol,
+	const Address address,
+	const Orientation orientation)
 {
-	if (!loco)
+	LocoID locoID;
+	LocoType locoType;
+	Address serverAddress;
+	std::string name;
+	Orientation newOrientation;
 	{
-		return;
+		std::lock_guard<std::mutex> guard(locoMutex);
+		DataModel::Loco* loco = GetLocoInternal(controlID, protocol, address);
+		if (!loco)
+		{
+			return;
+		}
+		const bool change = LocoBaseOrientation(loco, orientation);
+		if (!change)
+		{
+			return;
+		}
+		locoID = loco->GetID();
+		locoType = loco->GetLocoType();
+		serverAddress = loco->GetServerAddress();
+		name = loco->GetName();
+		newOrientation = loco->GetOrientation();
 	}
-
-	if (orientation == OrientationChange)
-	{
-		const Orientation oldOrientation = loco->GetOrientation();
-		orientation = (oldOrientation == OrientationLeft ? OrientationRight : OrientationLeft);
-	}
-
-	logger->Info(orientation ? Languages::TextLocoDirectionOfTravelIsRight : Languages::TextLocoDirectionOfTravelIsLeft, loco->GetName());
-	const Orientation oldOrientation = loco->GetOrientation();
-	if (oldOrientation == orientation)
-	{
-		return;
-	}
-	loco->SetOrientation(orientation);
-	std::lock_guard<std::mutex> guard(controlMutex);
-	for (auto& control : controls)
-	{
-		control.second->LocoBaseOrientation(controlType, loco, orientation);
-	}
+	LocoBasePublishOrientation(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, newOrientation);
+	return;
 }
 
-void Manager::LocoBaseFunctionState(const ControlType controlType,
-	const ObjectIdentifier& locoBaseIdentifier,
-	const DataModel::LocoFunctionNr function,
-	const DataModel::LocoFunctionState on)
+void Manager::LocoOrientation(const ControlType controlType,
+	const Protocol protocol,
+	const Address address,
+	const Orientation orientation)
 {
-	LocoBase* loco = GetLocoBase(locoBaseIdentifier);
-	if (!loco)
+	ControlID controlID;
+	LocoID locoID;
+	LocoType locoType;
+	Address serverAddress;
+	std::string name;
+	Orientation newOrientation;
 	{
-		return;
+		std::lock_guard<std::mutex> guard(locoMutex);
+		DataModel::Loco* loco = GetLocoInternal(protocol, address);
+		if (!loco)
+		{
+			return;
+		}
+		const bool change = LocoBaseOrientation(loco, orientation);
+		if (!change)
+		{
+			return;
+		}
+		controlID = loco->GetControlID();
+		locoID = loco->GetID();
+		locoType = loco->GetLocoType();
+		serverAddress = loco->GetServerAddress();
+		name = loco->GetName();
+		newOrientation = loco->GetOrientation();
 	}
-
-	DataModel::LocoFunctionNr functionInternal = function;
-	if (function >= NumberOfLocoFunctions)
-	{
-		functionInternal = loco->GetFunctionNumberFromFunctionIcon(static_cast<DataModel::LocoFunctionIcon>(function - 256));
-	}
-	LocoBaseFunctionState(controlType, loco, functionInternal, on);
+	LocoBasePublishOrientation(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, newOrientation);
 }
 
-void Manager::LocoBaseFunctionState(const ControlType controlType,
-	LocoBase* loco,
-	const DataModel::LocoFunctionNr function,
-	const DataModel::LocoFunctionState on)
+void Manager::LocoFunctionState(const ControlType controlType,
+	const ControlID controlID,
+	const Protocol protocol,
+	const Address address,
+	const LocoFunctionNr function,
+	const DataModel::LocoFunctionState state)
 {
-	if (!loco)
+	LocoID locoID;
+	LocoType locoType;
+	Address serverAddress;
+	std::string name;
+	DataModel::LocoFunctionState newState;
 	{
-		return;
+		std::lock_guard<std::mutex> guard(locoMutex);
+		DataModel::Loco* loco = GetLocoInternal(controlID, protocol, address);
+		if (!loco)
+		{
+			return;
+		}
+		const bool change = LocoBaseFunctionState(loco, function, state);
+		if (!change)
+		{
+			return;
+		}
+		locoID = loco->GetID();
+		locoType = loco->GetLocoType();
+		serverAddress = loco->GetServerAddress();
+		name = loco->GetName();
+		newState = loco->GetFunctionState(function);
 	}
+	LocoBasePublishFunctionState(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, function, newState);
+	return;
+}
 
-	logger->Info(on ? Languages::TextLocoFunctionIsOn : Languages::TextLocoFunctionIsOff, loco->GetName(), function);
-	const DataModel::LocoFunctionState oldOn = loco->GetFunctionState(function);
-	if (oldOn == on)
+void Manager::LocoFunctionState(const ControlType controlType,
+	const Protocol protocol,
+	const Address address,
+	const LocoFunctionNr function,
+	const DataModel::LocoFunctionState state)
+{
+	ControlID controlID;
+	LocoID locoID;
+	LocoType locoType;
+	Address serverAddress;
+	std::string name;
+	DataModel::LocoFunctionState newState;
 	{
-		return;
+		std::lock_guard<std::mutex> guard(locoMutex);
+		DataModel::Loco* loco = GetLocoInternal(protocol, address);
+		if (!loco)
+		{
+			return;
+		}
+		const bool change = LocoBaseFunctionState(loco, function, state);
+		if (!change)
+		{
+			return;
+		}
+		controlID = loco->GetControlID();
+		locoID = loco->GetID();
+		locoType = loco->GetLocoType();
+		serverAddress = loco->GetServerAddress();
+		name = loco->GetName();
+		newState = loco->GetFunctionState(function);
 	}
-	loco->SetFunctionState(function, on);
-	std::lock_guard<std::mutex> guard(controlMutex);
-	for (auto& control : controls)
-	{
-		control.second->LocoBaseFunction(controlType, loco, function, on);
-	}
+	LocoBasePublishFunctionState(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, function, newState);
 }
 
 /***************************
 * MultipleUnit             *
 ***************************/
 
-MultipleUnit* Manager::GetMultipleUnit(const MultipleUnitID multipleUnitId) const
+const LocoConfig Manager::GetMultipleUnit(const MultipleUnitID multipleUnitID) const
 {
 	std::lock_guard<std::mutex> guard(multipleUnitMutex);
-	if (multipleUnits.count(multipleUnitId) != 1)
+	MultipleUnit* multipleUnit = GetMultipleUnitInternal(multipleUnitID);
+	if (!multipleUnit)
+	{
+		return LocoConfig(LocoTypeMultipleUnit);
+	}
+	return LocoConfig(*multipleUnit);
+}
+
+const string& Manager::GetMultipleUnitName(const MultipleUnitID multipleUnitID) const
+{
+	std::lock_guard<std::mutex> guard(locoMutex);
+	MultipleUnit* multipleUnit = GetMultipleUnitInternal(multipleUnitID);
+	if (!multipleUnit)
+	{
+		return unknownMultipleUnit;
+	}
+	return multipleUnit->GetName();
+}
+
+MultipleUnit* Manager::GetMultipleUnitInternal(const MultipleUnitID multipleUnitID) const
+{
+	if (multipleUnits.count(multipleUnitID) != 1)
 	{
 		return nullptr;
 	}
-	return multipleUnits.at(multipleUnitId);
+	return multipleUnits.at(multipleUnitID);
 }
 
-LocoConfig Manager::GetMultipleUnitOfConfigByMatchKey(const ControlID controlId, const string& matchKey) const
+const LocoConfig Manager::GetMultipleUnitOfConfigByMatchKey(const ControlID controlId, const string& matchKey) const
 {
 	ControlInterface* control = GetControl(controlId);
 	if (!control)
@@ -1077,7 +1438,7 @@ const map<string,DataModel::LocoConfig> Manager::MultipleUnitConfigByName() cons
 		std::lock_guard<std::mutex> guard(multipleUnitMutex);
 		for (auto& multipleUnit : multipleUnits)
 		{
-			out[multipleUnit.second->GetName()] = *(multipleUnit.second);
+			out.emplace(multipleUnit.second->GetName(), *(multipleUnit.second));
 		}
 	}
 	std::lock_guard<std::mutex> guard(controlMutex);
@@ -1111,47 +1472,51 @@ bool Manager::MultipleUnitSave(MultipleUnitID multipleUnitID,
 		return false;
 	}
 
-	MultipleUnit* multipleUnit = GetMultipleUnit(multipleUnitID);
-	if (!multipleUnit)
-	{
-		multipleUnit = CreateAndAddObject(multipleUnits, multipleUnitMutex);
-	}
+	const string newName = CheckObjectName(locos, locoMutex, LocoNone, CheckObjectName(multipleUnits, multipleUnitMutex, multipleUnitID, name.size() == 0 ? Languages::GetText(Languages::TextMultipleUnit) : name));
 
-	if (!multipleUnit)
 	{
-		result = Languages::GetText(Languages::TextUnableToAddMultipleUnit);
-		return false;
-	}
-
-	// if we have a new object we have to update multipleUnitID
-	if (multipleUnitID == 0)
-	{
-		multipleUnitID = multipleUnit->GetID();
-		for (auto slave : slaves)
+		std::lock_guard<std::mutex> guard(multipleUnitMutex);
+		MultipleUnit* multipleUnit = GetMultipleUnitInternal(multipleUnitID);
+		if (!multipleUnit)
 		{
-			slave->ObjectID1(multipleUnitID);
+			multipleUnit = CreateAndAddObject(multipleUnits);
 		}
+
+		if (!multipleUnit)
+		{
+			result = Languages::GetText(Languages::TextUnableToAddMultipleUnit);
+			return false;
+		}
+
+		// if we have a new object we have to update multipleUnitID
+		if (multipleUnitID == MultipleUnitNone)
+		{
+			multipleUnitID = multipleUnit->GetID();
+			for (auto slave : slaves)
+			{
+				slave->ObjectID1(multipleUnitID);
+			}
+		}
+
+		multipleUnit->SetName(newName);
+		multipleUnit->SetControlID(controlID);
+		multipleUnit->SetMatchKey(matchKey);
+		multipleUnit->SetProtocol(ProtocolNone);
+		multipleUnit->SetAddress(address);
+		multipleUnit->SetServerAddress(serverAddress);
+		multipleUnit->SetLength(length);
+		multipleUnit->SetPushpull(pushpull);
+		multipleUnit->SetMaxSpeed(maxSpeed);
+		multipleUnit->SetTravelSpeed(travelSpeed);
+		multipleUnit->SetReducedSpeed(reducedSpeed);
+		multipleUnit->SetCreepingSpeed(creepingSpeed);
+		multipleUnit->SetTrainType(type);
+		multipleUnit->ConfigureFunctions(locoFunctions);
+		multipleUnit->AssignSlaves(slaves);
+
+		// save in db
+		MultipleUnitSave(multipleUnit);
 	}
-
-	// FIXME: replace "M" with language dependent word
-	multipleUnit->SetName(CheckObjectName(locos, locoMutex, LocoNone, CheckObjectName(multipleUnits, multipleUnitMutex, multipleUnitID, name.size() == 0 ? Languages::GetText(Languages::TextMultipleUnit) : name)));
-	multipleUnit->SetControlID(controlID);
-	multipleUnit->SetMatchKey(matchKey);
-	multipleUnit->SetProtocol(ProtocolNone);
-	multipleUnit->SetAddress(address);
-	multipleUnit->SetServerAddress(serverAddress);
-	multipleUnit->SetLength(length);
-	multipleUnit->SetPushpull(pushpull);
-	multipleUnit->SetMaxSpeed(maxSpeed);
-	multipleUnit->SetTravelSpeed(travelSpeed);
-	multipleUnit->SetReducedSpeed(reducedSpeed);
-	multipleUnit->SetCreepingSpeed(creepingSpeed);
-	multipleUnit->SetTrainType(type);
-	multipleUnit->ConfigureFunctions(locoFunctions);
-	multipleUnit->AssignSlaves(slaves);
-
-	// save in db
-	MultipleUnitSave(multipleUnit);
 
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
@@ -1204,6 +1569,290 @@ bool Manager::MultipleUnitDelete(const MultipleUnitID multipleUnitID, string& re
 	return true;
 }
 
+/***************************
+* Loco Base                *
+***************************/
+
+const LocoConfig Manager::GetLocoBase(const ObjectIdentifier& locoBaseIdentifier) const
+{
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
+	{
+		LocoBase* locoBase = nullptr;
+		std::lock_guard<std::mutex> guard(mutex);
+		if (type == ObjectTypeLoco)
+		{
+			locoBase = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+		}
+		else
+		{
+			locoBase = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+		}
+
+		if (!locoBase)
+		{
+			return LocoConfig(LocoTypeNone);
+		}
+
+		return LocoConfig(*locoBase);
+	}
+}
+
+bool Manager::LocoBaseSpeed(const ControlType controlType,
+	const ObjectIdentifier& locoBaseIdentifier,
+	const Speed speed)
+{
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
+
+	ControlID controlID;
+	LocoID locoID;
+	LocoType locoType;
+	Protocol protocol;
+	Address address;
+	Address serverAddress;
+	std::string name;
+	Speed newSpeed;
+	{
+		LocoBase* locoBase = nullptr;
+		std::lock_guard<std::mutex> guard(mutex);
+		if (type == ObjectTypeLoco)
+		{
+			locoBase = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+		}
+		else
+		{
+			locoBase = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+		}
+
+		if (!locoBase)
+		{
+			return false;
+		}
+
+		const bool change = LocoBaseSpeedInternal(locoBase, speed);
+		if (!change)
+		{
+			return true;
+		}
+
+		controlID = locoBase->GetControlID();
+		locoID = locoBase->GetID();
+		locoType = locoBase->GetLocoType();
+		protocol = locoBase->GetProtocol();
+		address = locoBase->GetAddress();
+		serverAddress = locoBase->GetServerAddress();
+		name = locoBase->GetName();
+		newSpeed = locoBase->GetSpeed();
+	}
+	LocoBasePublishSpeed(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, newSpeed);
+	return true;
+}
+
+bool Manager::LocoBaseSpeedInternal(LocoBase* locoBase,
+	const Speed speed)
+{
+	const Speed newSpeed = std::min(MaxSpeed, speed);
+	const string& locoName = locoBase->GetName();
+	const Speed oldSpeed = locoBase->GetSpeed();
+	if (oldSpeed == newSpeed)
+	{
+		// This is needed because WebClient can overflow with identical updates
+		return false;
+	}
+	logger->Info(Languages::TextLocoSpeedIs, locoName, newSpeed);
+	locoBase->SetSpeed(newSpeed);
+	return true;
+}
+
+void Manager::LocoBasePublishSpeed(const ControlType controlType,
+	const ControlID controlID,
+	const LocoID locoID,
+	const LocoType locoType,
+	const Protocol protocol,
+	const Address address,
+	const Address serverAddress,
+	const string& name,
+	const Speed speed)
+{
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		control.second->LocoBaseSpeed(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, speed);
+	}
+}
+
+bool Manager::LocoBaseOrientation(const ControlType controlType,
+	const DataModel::ObjectIdentifier& locoBaseIdentifier,
+	const Orientation orientation)
+{
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
+	ControlID controlID;
+	LocoID locoID;
+	LocoType locoType;
+	Protocol protocol;
+	Address address;
+	Address serverAddress;
+	std::string name;
+	Orientation newOrientation;
+	{
+		LocoBase* locoBase = nullptr;
+		std::lock_guard<std::mutex> guard(mutex);
+		if (type == ObjectTypeLoco)
+		{
+			locoBase = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+		}
+		else
+		{
+			locoBase = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+		}
+
+		if (!locoBase)
+		{
+			return false;
+		}
+
+		const bool change = LocoBaseOrientation(locoBase, orientation);
+		if (!change)
+		{
+			return true;
+		}
+
+		controlID = locoBase->GetControlID();
+		locoID = locoBase->GetID();
+		locoType = locoBase->GetLocoType();
+		protocol = locoBase->GetProtocol();
+		address = locoBase->GetAddress();
+		serverAddress = locoBase->GetServerAddress();
+		name = locoBase->GetName();
+		newOrientation = locoBase->GetOrientation();
+	}
+	LocoBasePublishOrientation(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, newOrientation);
+	return true;
+}
+
+bool Manager::LocoBaseOrientation(LocoBase* locoBase,
+	const Orientation orientation)
+{
+	Orientation newOrientation = orientation;
+	const Orientation oldOrientation = locoBase->GetOrientation();
+	if (newOrientation == OrientationChange)
+	{
+		newOrientation = (oldOrientation == OrientationLeft ? OrientationRight : OrientationLeft);
+	}
+
+	if (oldOrientation == newOrientation)
+	{
+		// This is needed because WebClient can overflow with identical updates
+		return false;
+	}
+	logger->Info(newOrientation ? Languages::TextLocoDirectionOfTravelIsRight : Languages::TextLocoDirectionOfTravelIsLeft, locoBase->GetName());
+	locoBase->SetOrientation(newOrientation);
+	return true;
+}
+
+void Manager::LocoBasePublishOrientation(const ControlType controlType,
+	const ControlID controlID,
+	const LocoID locoID,
+	const LocoType locoType,
+	const Protocol protocol,
+	const Address address,
+	const Address serverAddress,
+	const string& name,
+	const Orientation orientation)
+{
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		control.second->LocoBaseOrientation(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, orientation);
+	}
+}
+
+bool Manager::LocoBaseFunctionState(const ControlType controlType,
+	const DataModel::ObjectIdentifier& locoBaseIdentifier,
+	const LocoFunctionIcon icon,
+	const DataModel::LocoFunctionState state)
+{
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
+	ControlID controlID;
+	LocoID locoID;
+	LocoType locoType;
+	Protocol protocol;
+	Address address;
+	Address serverAddress;
+	std::string name;
+	LocoFunctionNr function;
+	{
+		LocoBase* locoBase = nullptr;
+		std::lock_guard<std::mutex> guard(mutex);
+		if (type == ObjectTypeLoco)
+		{
+			locoBase = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+		}
+		else
+		{
+			locoBase = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+		}
+
+		if (!locoBase)
+		{
+			return false;
+		}
+
+		function = locoBase->GetFunctionNrFromFunctionIcon(icon);
+		const bool change = LocoBaseFunctionState(locoBase, function, state);
+		if (!change)
+		{
+			return true;
+		}
+
+		controlID = locoBase->GetControlID();
+		locoID = locoBase->GetID();
+		locoType = locoBase->GetLocoType();
+		protocol = locoBase->GetProtocol();
+		address = locoBase->GetAddress();
+		serverAddress = locoBase->GetServerAddress();
+		name = locoBase->GetName();
+	}
+	LocoBasePublishFunctionState(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, function, state);
+	return true;
+}
+
+bool Manager::LocoBaseFunctionState(LocoBase* locoBase,
+	const LocoFunctionNr function,
+	const DataModel::LocoFunctionState newState)
+{
+	const DataModel::LocoFunctionState oldState = locoBase->GetFunctionState(function);
+	if (oldState == newState)
+	{
+		// This is needed because WebClient can overflow with identical updates
+		return false;
+	}
+	logger->Info(newState ? Languages::TextLocoFunctionIsOn : Languages::TextLocoFunctionIsOff, locoBase->GetName(), function);
+	locoBase->SetFunctionState(function, newState);
+	return true;
+}
+
+void Manager::LocoBasePublishFunctionState(const ControlType controlType,
+	const ControlID controlID,
+	const LocoID locoID,
+	const LocoType locoType,
+	const Protocol protocol,
+	const Address address,
+	const Address serverAddress,
+	const string& name,
+	const LocoFunctionNr function,
+	const DataModel::LocoFunctionState state)
+{
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		control.second->LocoBaseFunctionState(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, function, state);
+	}
+}
+
 const map<string,LocoID> Manager::LocoBaseIdsByName() const
 {
 	map<string,LocoID> out = LocoIdsByName();
@@ -1218,14 +1867,106 @@ const map<string,LocoID> Manager::LocoBaseIdsByName() const
 	return out;
 }
 
+Logger::Logger* Manager::CheckFreeingTrack(const DataModel::ObjectIdentifier& locoBaseIdentifier,
+	const TrackID trackID) const
+{
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
+	LocoBase* locoBase = nullptr;
+	{
+		std::lock_guard<std::mutex> guard(mutex);
+		if (type == ObjectTypeLoco)
+		{
+			locoBase = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+		}
+		else
+		{
+			locoBase = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+		}
+
+		if (!locoBase)
+		{
+			return nullptr;
+		}
+	}
+
+	// Use locoBase outside the map mutex to avoid nesting it with LocoBase::stateMutex.
+	const bool freeOK = locoBase->CheckFreeingTrack(trackID);
+	if (!freeOK)
+	{
+		return nullptr;
+	}
+
+	return locoBase->GetLogger();
+}
+
+
 const std::string& Manager::GetLocoBaseName(const ObjectIdentifier& locoBaseIdentifier) const
 {
-	const LocoBase* locoBase = GetLocoBase(locoBaseIdentifier);
-	if (!locoBase)
+	const ObjectID objectID = locoBaseIdentifier.GetObjectID();
+	const ObjectType objectType = locoBaseIdentifier.GetObjectType();
+	switch (objectType)
 	{
-		return unknownLoco;
+		case ObjectTypeLoco:
+			return GetLocoName(objectID);
+
+		case ObjectTypeMultipleUnit:
+			return GetMultipleUnitName(objectID);
+
+		default:
+			return unknownLoco;
 	}
-	return locoBase->GetName();
+}
+
+bool Manager::LocationReached(const DataModel::ObjectIdentifier& locoBaseIdentifier,
+	const FeedbackID feedbackID)
+{
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
+
+	ControlID controlID;
+	LocoID locoID;
+	LocoType locoType;
+	Protocol protocol;
+	Address address;
+	Address serverAddress;
+	std::string name;
+	Speed newSpeed;
+	{
+		LocoBase* locoBase = nullptr;
+		std::lock_guard<std::mutex> guard(mutex);
+		if (type == ObjectTypeLoco)
+		{
+			locoBase = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+		}
+		else
+		{
+			locoBase = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+		}
+
+		if (!locoBase)
+		{
+			return false;
+		}
+
+		newSpeed = locoBase->LocationReached(feedbackID);
+		const bool change = LocoBaseSpeedInternal(locoBase, newSpeed);
+		if (!change)
+		{
+			return true;
+		}
+
+		controlID = locoBase->GetControlID();
+		locoID = locoBase->GetID();
+		locoType = locoBase->GetLocoType();
+		protocol = locoBase->GetProtocol();
+		address = locoBase->GetAddress();
+		serverAddress = locoBase->GetServerAddress();
+		name = locoBase->GetName();
+		newSpeed = locoBase->GetSpeed();
+	}
+	LocoBasePublishSpeed(ControlTypeInternal, controlID, locoID, locoType, protocol, address, serverAddress, name, newSpeed);
+	return true;
 }
 
 /***************************
@@ -1443,7 +2184,7 @@ const map<string,AccessoryConfig> Manager::GetUnmatchedAccessoriesOfControl(cons
 		return out;
 	}
 	out = control->GetUnmatchedAccessories(matchKey);
-	out[""].SetName("");
+	out[""] = AccessoryConfig();
 	return out;
 }
 
@@ -1622,7 +2363,7 @@ void Manager::AccessorySaveAndPublishSettings(const Accessory* const accessory)
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->AccessorySettings(accessory->GetID(), accessory->GetName(), accessory->GetMatchKey());
+		control.second->AccessorySettings(accessory->GetID(), accessory->GetName(), accessory->GetPosZ(), accessory->GetMatchKey());
 	}
 }
 
@@ -1741,12 +2482,13 @@ void Manager::FeedbackState(const ControlID controlID,
 	const FeedbackPin pin,
 	const FeedbackDevice device,
 	const FeedbackBus bus,
-	const DataModel::Feedback::FeedbackState state)
+	const DataModel::Feedback::FeedbackState state,
+	const Address locoAddress)
 {
 	Feedback* feedback = GetFeedback(controlID, pin, device, bus);
 	if (feedback)
 	{
-		feedback->SetState(logger, state);
+		feedback->SetState(logger, state, locoAddress);
 		return;
 	}
 
@@ -1784,12 +2526,18 @@ void Manager::FeedbackPublishState(const Feedback* feedback)
 	const string& feedbackName = feedback->GetName();
 	logger->Info(state ? Languages::TextFeedbackStateIsOn : Languages::TextFeedbackStateIsOff, feedbackName);
 	const FeedbackID feedbackID = feedback->GetID();
+	std::vector<ControlInterface*> controlSnapshot;
 	{
 		std::lock_guard<std::mutex> guard(controlMutex);
 		for (auto& control : controls)
 		{
-			control.second->FeedbackState(feedbackName, feedbackID, state);
+			controlSnapshot.push_back(control.second);
 		}
+	}
+	// Invoke controls outside controlMutex; callbacks may call back into Manager.
+	for (ControlInterface* control : controlSnapshot)
+	{
+		control->FeedbackState(feedbackName, feedbackID, state);
 	}
 }
 
@@ -1973,7 +2721,7 @@ void Manager::FeedbackSaveAndPublishSettings(const Feedback* const feedback)
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->FeedbackSettings(feedback->GetID(), feedback->GetName());
+		control.second->FeedbackSettings(feedback->GetID(), feedback->GetName(), feedback->GetPosZ());
 	}
 }
 
@@ -2029,6 +2777,9 @@ const map<string,FeedbackID> Manager::FeedbacksOfTrack(const TrackID trackID) co
 bool Manager::FeedbackDelete(const FeedbackID feedbackID,
 	string& result)
 {
+	// Wait until a running debounce pass has finished, the feedback could be in its snapshot.
+	// Has to be locked before feedbackMutex (same lock order as in DebounceWorker).
+	std::lock_guard<std::mutex> debounceGuard(feedbackDebounceMutex);
 	Feedback* feedback = nullptr;
 	{
 		std::lock_guard<std::mutex> guard(feedbackMutex);
@@ -2259,9 +3010,9 @@ bool Manager::TrackSave(TrackID trackID,
 		oldMain->DeleteExtension(track);
 	}
 	Track* newMain = GetTrack(main);
+	track->SetMain(newMain);
 	if (newMain && !newMain->GetMain() && newMain->AddExtension(track))
 	{
-		track->SetMain(newMain);
 		track->SetName(newMain->GetName() + "_ext_" + to_string(trackID));
 	}
 	track->AssignFeedbacks(newFeedbacks);
@@ -2328,7 +3079,7 @@ void Manager::TrackSaveAndPublishSettings(const Track* const track)
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->TrackSettings(track->GetID(), track->GetName());
+		control.second->TrackSettings(track->GetID(), track->GetName(), track->GetPosZ());
 	}
 }
 
@@ -2595,7 +3346,7 @@ void Manager::SwitchSaveAndPublishSettings(const Switch* const mySwitch)
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->SwitchSettings(mySwitch->GetID(), mySwitch->GetName(), mySwitch->GetMatchKey());
+		control.second->SwitchSettings(mySwitch->GetID(), mySwitch->GetName(), mySwitch->GetPosZ(),  mySwitch->GetMatchKey());
 	}
 }
 
@@ -2717,7 +3468,8 @@ void Manager::RouteExecuteAsync(Logger::Logger* logger, const RouteID routeID)
 	{
 		return;
 	}
-	__attribute__((unused)) auto r = std::async(std::launch::async, Route::ExecuteStatic, logger, route);
+	std::thread t(Route::ExecuteStatic, logger, route);
+	t.detach();
 }
 
 string Manager::GetRouteList() const
@@ -2933,7 +3685,7 @@ void Manager::RouteSaveAndPublishSettings(const Route* const route)
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->RouteSettings(route->GetID(), route->GetName());
+		control.second->RouteSettings(route->GetID(), route->GetName(), route->GetPosZ());
 	}
 }
 
@@ -3443,7 +4195,7 @@ void Manager::SignalSaveAndPublishSettings(const Signal* const signal)
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->SignalSettings(signal->GetID(), signal->GetName(), signal->GetMatchKey());
+		control.second->SignalSettings(signal->GetID(), signal->GetName(), signal->GetPosZ(), signal->GetMatchKey());
 	}
 }
 
@@ -3797,7 +4549,7 @@ void Manager::TextSaveAndPublishSettings(const Text* const text)
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->TextSettings(text->GetID(), text->GetName());
+		control.second->TextSettings(text->GetID(), text->GetName(), text->GetPosZ());
 	}
 }
 
@@ -3966,7 +4718,7 @@ void Manager::CounterSaveAndPublishSettings(const Counter* const counter)
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->CounterSettings(counter->GetID(), counter->GetName());
+		control.second->CounterSettings(counter->GetID(), counter->GetName(), counter->GetPosZ());
 	}
 }
 
@@ -4043,7 +4795,8 @@ bool Manager::LocoBaseIntoTrack(Logger::Logger* logger, const ObjectIdentifier& 
 		return false;
 	}
 
-	LocoBase* locoBase = GetLocoBase(locoBaseIdentifier);
+	// FIXME: mutex is missing!
+	LocoBase* locoBase = GetLocoBaseInternal(locoBaseIdentifier);
 	if (!locoBase)
 	{
 		return false;
@@ -4080,39 +4833,59 @@ bool Manager::LocoBaseIntoTrack(Logger::Logger* logger, const ObjectIdentifier& 
 
 bool Manager::LocoRelease(const LocoID locoID)
 {
-	Loco* loco = GetLoco(locoID);
-	if (!loco)
+	const ObjectIdentifier locoIdentifier(ObjectTypeLoco, locoID);
+	LocoBaseSpeed(ControlTypeInternal, locoIdentifier, MinSpeed);
+	string locoName;
 	{
-		return false;
+		std::lock_guard<std::mutex> guard(locoMutex);
+		Loco* loco = GetLocoInternal(locoID);
+		if (!loco)
+		{
+			return false;
+		}
+
+		const bool released = loco->Release();
+		if (!released)
+		{
+			return false;
+		}
+		locoName = loco->GetName();
 	}
-	return LocoBaseReleaseInternal(loco);
+	LocoBasePublishRelease(locoIdentifier, locoName);
+	return true;
 }
 
 bool Manager::MultipleUnitRelease(const MultipleUnitID multipleUnitID)
 {
-	MultipleUnit* multipleUnit = GetMultipleUnit(multipleUnitID);
-	if (!multipleUnit)
+	const ObjectIdentifier multipleUnitIdentifier(ObjectTypeMultipleUnit, multipleUnitID);
+	LocoBaseSpeed(ControlTypeInternal, multipleUnitIdentifier, MinSpeed);
+	string multipleUnitName;
 	{
-		return false;
+		std::lock_guard<std::mutex> guard(multipleUnitMutex);
+		MultipleUnit* multipleUnit = GetMultipleUnitInternal(multipleUnitID);
+		if (!multipleUnit)
+		{
+			return false;
+		}
+		const bool released = multipleUnit->Release();
+		if (!released)
+		{
+			return false;
+		}
+		multipleUnitName = multipleUnit->GetName();
 	}
-	return LocoBaseReleaseInternal(multipleUnit);
+	LocoBasePublishRelease(multipleUnitIdentifier, multipleUnitName);
+	return true;
 }
 
-bool Manager::LocoBaseReleaseInternal(LocoBase* locoBase)
+void Manager::LocoBasePublishRelease(const ObjectIdentifier& locoIdentifier,
+	const string& locoName)
 {
-	LocoBaseSpeed(ControlTypeInternal, locoBase, MinSpeed);
-
-	bool ret = locoBase->Release();
-	if (!ret)
-	{
-		return false;
-	}
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->LocoBaseRelease(locoBase);
+		control.second->LocoBaseRelease(locoIdentifier, locoName);
 	}
-	return true;
 }
 
 bool Manager::TrackRelease(const TrackID trackID)
@@ -4134,12 +4907,20 @@ bool Manager::LocoBaseReleaseOnTrack(const TrackID trackID)
 	}
 	const ObjectIdentifier locoBaseIdentifier = track->GetLocoBase();
 	track->ReleaseForce(logger, locoBaseIdentifier);
-	LocoBase* locoBase = GetLocoBase(locoBaseIdentifier);
-	if (!locoBase)
+
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	const ObjectID id = locoBaseIdentifier.GetObjectID();
+	switch (type)
 	{
-		return false;
+		case ObjectTypeLoco:
+			return LocoRelease(id);
+
+		case ObjectTypeMultipleUnit:
+			return MultipleUnitRelease(id);
+
+		default:
+			return false;
 	}
-	return LocoBaseReleaseInternal(locoBase);
 }
 
 bool Manager::TrackStartLocoBase(const TrackID trackID)
@@ -4186,12 +4967,18 @@ void Manager::TrackSetLocoOrientation(const TrackID trackID, const Orientation o
 
 void Manager::TrackPublishState(const DataModel::Track* track)
 {
+	std::vector<ControlInterface*> controlSnapshot;
 	{
 		std::lock_guard<std::mutex> guard(controlMutex);
 		for (auto& control : controls)
 		{
-			control.second->TrackState(track);
+			controlSnapshot.push_back(control.second);
 		}
+	}
+	// Invoke controls outside controlMutex; callbacks may call back into Manager.
+	for (ControlInterface* control : controlSnapshot)
+	{
+		control->TrackState(track);
 	}
 	vector<Track*> extensions = track->GetExtensions();
 	for (Track* extension : extensions)
@@ -4210,34 +4997,60 @@ bool Manager::RouteRelease(const RouteID routeID)
 	return route->Release(logger, route->GetLocoBase());
 }
 
-bool Manager::LocoDestinationReached(const LocoBase* loco,
-	const Route* route,
-	const Track* track)
+bool Manager::LocoDestinationReached(const ObjectIdentifier& locoIdentifier,
+	const string& locoName,
+	const RouteID routeID,
+	const string& routeName,
+	const TrackID trackID,
+	const string& trackName)
 {
-	std::lock_guard<std::mutex> guard(controlMutex);
-	for (auto& control : controls)
+	std::vector<ControlInterface*> controlSnapshot;
 	{
-		control.second->LocoBaseDestinationReached(loco, route, track);
+		std::lock_guard<std::mutex> guard(controlMutex);
+		for (auto& control : controls)
+		{
+			controlSnapshot.push_back(control.second);
+		}
+	}
+	// Invoke controls outside controlMutex; callbacks may call back into Manager.
+	for (ControlInterface* control : controlSnapshot)
+	{
+		control->LocoBaseDestinationReached(locoIdentifier, locoName, routeID, routeName, trackID, trackName);
 	}
 	return true;
 }
 
 bool Manager::LocoBaseStart(const ObjectIdentifier& locoBaseIdentifier)
 {
-	LocoBase* locoBase = GetLocoBase(locoBaseIdentifier);
-	if (!locoBase)
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	string locoName;
+	std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
 	{
-		return false;
-	}
-	bool ret = locoBase->GoToAutoMode();
-	if (!ret)
-	{
-		return false;
+		LocoBase* locoBase = nullptr;
+		std::lock_guard<std::mutex> guard(mutex);
+		if (type == ObjectTypeLoco)
+		{
+			locoBase = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+		}
+		else
+		{
+			locoBase = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+		}
+		if (!locoBase)
+		{
+			return false;
+		}
+		bool ret = locoBase->GoToAutoMode();
+		if (!ret)
+		{
+			return false;
+		}
+		locoName = locoBase->GetName();
 	}
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->LocoBaseStart(locoBase);
+		control.second->LocoBaseStart(locoBaseIdentifier, locoName);
 	}
 	return true;
 }
@@ -4273,24 +5086,49 @@ bool Manager::LocoBaseStartAll()
 
 bool Manager::LocoBaseStop(const ObjectIdentifier& locoBaseIdentifier)
 {
-	LocoBase* locoBase = GetLocoBase(locoBaseIdentifier);
-	if (!locoBase)
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	string locoName;
+	bool stopRequested = false;
+	std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
+	while (true)
 	{
-		return false;
-	}
-	if (locoBase->IsInManualMode())
-	{
-		return true;
-	}
-	locoBase->RequestManualMode();
-	while (!locoBase->GoToManualMode())
-	{
+		LocoBase* locoBase = nullptr;
+		{
+			std::lock_guard<std::mutex> guard(mutex);
+			if (type == ObjectTypeLoco)
+			{
+				locoBase = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+			}
+			else
+			{
+				locoBase = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+			}
+			if (!locoBase)
+			{
+				return false;
+			}
+			if (locoBase->IsInManualMode())
+			{
+				return true;
+			}
+			if (!stopRequested)
+			{
+				locoBase->RequestManualMode();
+				locoName = locoBase->GetName();
+			}
+			if (locoBase->GoToManualMode())
+			{
+				break;
+			}
+		}
+
 		Utils::Utils::SleepForSeconds(1);
 	}
+
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
-		control.second->LocoBaseStop(locoBase);
+		control.second->LocoBaseStop(locoBaseIdentifier, locoName);
 	}
 	return true;
 }
@@ -4299,120 +5137,158 @@ bool Manager::LocoBaseStopAll()
 {
 	{
 		std::lock_guard<std::mutex> guard(multipleUnitMutex);
-		for (auto& multipleUnit : multipleUnits)
+		for (auto& m : multipleUnits)
 		{
-			if (multipleUnit.second->IsInManualMode())
+			MultipleUnit* multipleUnit = m.second;
+			if (multipleUnit->IsInManualMode())
 			{
 				continue;
 			}
-			multipleUnit.second->RequestManualMode();
+			multipleUnit->RequestManualMode();
 		}
 	}
 	{
 		std::lock_guard<std::mutex> guard(locoMutex);
-		for (auto& loco : locos)
+		for (auto& l : locos)
 		{
-			if (!loco.second->IsInManualMode())
+			Loco* loco = l.second;
+			if (loco->IsInManualMode())
 			{
 				continue;
 			}
-			loco.second->RequestManualMode();
+			loco->RequestManualMode();
 		}
 	}
-	bool anyLocosInAutoMode = true;
-	while (anyLocosInAutoMode && !isKillRunning())
+	while (!isKillRunning())
 	{
-		Utils::Utils::SleepForSeconds(1);
-		anyLocosInAutoMode = false;
+		bool anyLocosInAutoMode = false;
 		{
 			std::lock_guard<std::mutex> guard(multipleUnitMutex);
-			for (auto& multipleUnit : multipleUnits)
+			for (auto& m : multipleUnits)
 			{
-				if (multipleUnit.second->IsInManualMode())
+				MultipleUnit* multipleUnit = m.second;
+				if (multipleUnit->IsInManualMode())
 				{
 					continue;
 				}
-				const bool multipleUnitInManualMode = multipleUnit.second->GoToManualMode();
+				const bool multipleUnitInManualMode = multipleUnit->GoToManualMode();
 				if (!multipleUnitInManualMode)
 				{
-					multipleUnit.second->RequestManualMode();
+					multipleUnit->RequestManualMode();
 				}
 				anyLocosInAutoMode |= !multipleUnitInManualMode;
 			}
 		}
 		{
 			std::lock_guard<std::mutex> guard(locoMutex);
-			for (auto& loco : locos)
+			for (auto& l : locos)
 			{
-				if (loco.second->IsInManualMode())
+				Loco* loco = l.second;
+				if (loco->IsInManualMode())
 				{
 					continue;
 				}
-				const bool locoInManualMode = loco.second->GoToManualMode();
+				const bool locoInManualMode = loco->GoToManualMode();
 				if (!locoInManualMode)
 				{
-					loco.second->RequestManualMode();
+					loco->RequestManualMode();
 				}
 				anyLocosInAutoMode |= !locoInManualMode;
 			}
 		}
+		if (!anyLocosInAutoMode)
+		{
+			break;
+		}
+		Utils::Utils::SleepForSeconds(1);
 	}
 
-	for (auto& multipleUnit : multipleUnits)
+	// FIXME: why no mutex?
+	for (auto& m : multipleUnits)
 	{
-		if (multipleUnit.second->IsInManualMode())
+		MultipleUnit* multipleUnit = m.second;
+		if (multipleUnit->IsInManualMode())
 		{
 			continue;
 		}
-		multipleUnit.second->GetLogger()->Info(Languages::Languages::TextReleasingMultipleUnit);
-		multipleUnit.second->Release();
+		multipleUnit->GetLogger()->Info(Languages::Languages::TextReleasingMultipleUnit);
+		multipleUnit->Release();
 	}
-	for (auto& loco : locos)
+
+	// FIXME: why no mutex?
+	for (auto& l : locos)
 	{
-		if (loco.second->IsInManualMode())
+		Loco* loco = l.second;
+		if (loco->IsInManualMode())
 		{
 			continue;
 		}
-		loco.second->GetLogger()->Info(Languages::Languages::TextReleasingLoco);
-		loco.second->Release();
+		loco->GetLogger()->Info(Languages::Languages::TextReleasingLoco);
+		loco->Release();
 	}
+	logger->Info(Languages::Languages::TextAllLocosInManualMode);
 	return true;
 }
 
-void Manager::LocoBaseStopAllImmediately(const ControlType controlType)
+void Manager::LocoBaseStopAllImmediately(__attribute__((unused)) const ControlType controlType)
 {
 	{
 		std::lock_guard<std::mutex> guard(locoMutex);
 		for (auto& loco : locos)
 		{
-			LocoBaseSpeed(controlType, loco.second, MinSpeed);
+			LocoBaseSpeedInternal(loco.second, MinSpeed);
 		}
 	}
 	{
 		std::lock_guard<std::mutex> guard(multipleUnitMutex);
 		for (auto& multipleUnit : multipleUnits)
 		{
-			LocoBaseSpeed(controlType, multipleUnit.second, MinSpeed);
+			LocoBaseSpeedInternal(multipleUnit.second, MinSpeed);
 		}
 	}
+	// FIXME: publishing is missing
 }
 
 bool Manager::LocoBaseAddTimeTable(const ObjectIdentifier& locoBaseIdentifier,
 	const RouteID routeID,
 	const bool automode)
 {
-	LocoBase* locoBase = GetLocoBase(locoBaseIdentifier);
-	if (!locoBase)
-	{
-		return false;
-	}
+	const RouteID followUpRoute = automode ? RouteAuto : RouteStop;
 	Route* route = GetRoute(routeID);
 	if (!route)
 	{
 		return false;
 	}
-	locoBase->AddTimeTable(route, automode ? RouteAuto : RouteStop);
-	return true;
+
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	switch (type)
+	{
+		case ObjectTypeLoco:
+		{
+			std::lock_guard<std::mutex> guard(locoMutex);
+			Loco* loco = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+			if (!loco)
+			{
+				return false;
+			}
+			loco->AddTimeTable(route, followUpRoute);
+			return true;
+		}
+
+		case ObjectTypeMultipleUnit:
+		{
+			std::lock_guard<std::mutex> guard(multipleUnitMutex);
+			MultipleUnit* multipleUnit = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+			if (!multipleUnit)
+			{
+				return false;
+			}
+			multipleUnit->AddTimeTable(route, followUpRoute);
+			return true;
+		}
+		default:
+			return false;
+	}
 }
 
 string Manager::GetCs2Lokomotive() const
@@ -5128,16 +6004,30 @@ void Manager::DebounceWorker()
 {
 	Utils::Utils::SetThreadName(Languages::GetText(Languages::TextDebouncer));
 	logger->Info(Languages::TextDebounceThreadStarted);
+	std::unique_lock<std::mutex> lock(workerMutex);
 	while (debounceRun)
 	{
+		lock.unlock();
 		{
-			std::lock_guard<std::mutex> guard(feedbackMutex);
-			for (auto& feedback : feedbacks)
+			// Prevents FeedbackDelete from deleting a feedback of the snapshot during this pass
+			std::lock_guard<std::mutex> debounceGuard(feedbackDebounceMutex);
+			std::vector<Feedback*> feedbackSnapshot;
 			{
-				feedback.second->Debounce();
+				std::lock_guard<std::mutex> guard(feedbackMutex);
+				feedbackSnapshot.reserve(feedbacks.size());
+				for (std::pair<const FeedbackID,Feedback*>& feedback : feedbacks)
+				{
+					feedbackSnapshot.push_back(feedback.second);
+				}
+			}
+			// Debounce feedback outside feedbackMutex; debounce can publish and update tracks.
+			for (Feedback* feedback : feedbackSnapshot)
+			{
+				feedback->Debounce();
 			}
 		}
-		Utils::Utils::SleepForMilliseconds(250);
+		lock.lock();
+		workerCondition.wait_for(lock, std::chrono::milliseconds(250), [this] { return !debounceRun; });
 	}
 	logger->Info(Languages::TextDebounceThreadTerminated);
 }
@@ -5146,8 +6036,10 @@ void Manager::ControlCheckerWorker()
 {
 	Utils::Utils::SetThreadName(Languages::GetText(Languages::TextControlChecker));
 	logger->Info(Languages::TextControlCheckerThreadStarted);
+	std::unique_lock<std::mutex> lock(workerMutex);
 	while (controlCheckerRun)
 	{
+		lock.unlock();
 		{
 			std::lock_guard<std::mutex> guard(controlMutex);
 			for (auto& control : controls)
@@ -5155,15 +6047,15 @@ void Manager::ControlCheckerWorker()
 				control.second->CheckHealth();
 			}
 		}
-		Utils::Utils::SleepForSeconds(2);
+		lock.lock();
+		workerCondition.wait_for(lock, std::chrono::seconds(2), [this] { return !controlCheckerRun; });
 	}
 	logger->Info(Languages::TextControlCheckerThreadTerminated);
 }
 
 template<class ID, class T>
-T* Manager::CreateAndAddObject(std::map<ID,T*>& objects, std::mutex& mutex)
+T* Manager::CreateAndAddObject(std::map<ID,T*>& objects)
 {
-	std::lock_guard<std::mutex> Guard(mutex);
 	ID newObjectID = 0;
 	for (auto& object : objects)
 	{
@@ -5171,6 +6063,10 @@ T* Manager::CreateAndAddObject(std::map<ID,T*>& objects, std::mutex& mutex)
 		{
 			newObjectID = object.first;
 		}
+	}
+	if (newObjectID == std::numeric_limits<ID>::max())
+	{
+		return nullptr;
 	}
 	++newObjectID;
 	T* newObject = new T(this, newObjectID);
@@ -5237,6 +6133,17 @@ void Manager::ProgramCheckBooster(const ProgramMode mode)
 	}
 }
 
+void Manager::ProgramReadMfx(const ControlID controlID, const Address address)
+{
+	ControlInterface* control = GetControl(controlID);
+	if ((!control))
+	{
+		return;
+	}
+	ProgramCheckBooster(ProgramModeMfx);
+	control->ProgramReadMfx(address);
+}
+
 void Manager::ProgramRead(const ControlID controlID, const ProgramMode mode, const Address address, const CvNumber cv)
 {
 	ControlInterface* control = GetControl(controlID);
@@ -5265,6 +6172,15 @@ void Manager::ProgramValue(const CvNumber cv, const CvValue value)
 	for (auto& control : controls)
 	{
 		control.second->ProgramValue(cv, value);;
+	}
+}
+
+void Manager::DecoderDataMfx(const Hardware::Protocols::DecoderDataMfx& decoderDataMfx)
+{
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (const std::pair<const ControlID,ControlInterface*>& control : controls)
+	{
+		control.second->DecoderDataMfx(decoderDataMfx);
 	}
 }
 
@@ -5374,7 +6290,7 @@ bool Manager::LayoutItemNewPosition(const DataModel::ObjectIdentifier& identifie
 	}
 }
 
-ObjectIdentifier Manager::GetIdentifierOfServerLocoAddress(const Address serverAddress) const
+LocoConfig Manager::GetLocoOfServerAddress(const Address serverAddress) const
 {
 	{
 		std::lock_guard<std::mutex> guard(locoMutex);
@@ -5382,7 +6298,7 @@ ObjectIdentifier Manager::GetIdentifierOfServerLocoAddress(const Address serverA
 		{
 			if (loco.second->GetServerAddress() == serverAddress)
 			{
-				return ObjectIdentifier(ObjectTypeLoco, loco.second->GetID());
+				return LocoConfig(*(loco.second));
 			}
 		}
 	}
@@ -5393,14 +6309,15 @@ ObjectIdentifier Manager::GetIdentifierOfServerLocoAddress(const Address serverA
 		{
 			if (multipleUnit.second->GetServerAddress() == serverAddress)
 			{
-				return ObjectIdentifier(ObjectTypeMultipleUnit, multipleUnit.second->GetID());
+				return LocoConfig(*(multipleUnit.second));
 			}
 		}
 	}
 
-	return ObjectIdentifier(ObjectTypeNone, ObjectNone);
+	return LocoConfig(LocoTypeNone);
 }
 
+// FIXME: replace with DataModel::AccessoryConfig GetAccessoryOfServerAddress(const Address serverAddress) const;
 ObjectIdentifier Manager::GetIdentifierOfServerAccessoryAddress(const Address serverAddress) const
 {
 	{

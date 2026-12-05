@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -22,10 +22,8 @@ along with RailControl; see the file LICENCE. If not see
 #include <cstdlib>		//exit(0);
 #include <cstring>		//memset
 #include <iostream>
-#include <signal.h>
 #include <sstream>
 #include <unistd.h>		//close; isatty
-#include <vector>
 
 #include "ArgumentHandler.h"
 #include "Hardware/HardwareHandler.h"
@@ -35,14 +33,15 @@ along with RailControl; see the file LICENCE. If not see
 #include "Network/Select.h"
 #include "RailControl.h"
 #include "Version.h"
+#include "Utils/Backtrace.h"
 #include "Utils/Utils.h"
 
-using std::vector;
 using std::string;
 
 void killRailControlIfNeeded(Logger::Logger* logger)
 {
-	if (++stopSignalCounter < MaxStopSignalCounter)
+	stopSignalCounter = stopSignalCounter + 1;
+	if (stopSignalCounter < MaxStopSignalCounter)
 	{
 		return;
 	}
@@ -62,6 +61,21 @@ void shutdownRailControlWebserver()
 	Logger::Logger* logger = Logger::Logger::GetLogger("Main");
 	logger->Info(Languages::TextShutdownRequestedByWebClient);
 	killRailControlIfNeeded(logger);
+}
+
+void segvHandler(__attribute__((unused)) int signo,
+	siginfo_t* info,
+	__attribute__((unused)) void* secret)
+{
+#if defined(__GLIBC__) || defined(__CYGWIN__)
+	Utils::Backtrace::LogBacktrace(reinterpret_cast<unsigned long>(info->si_addr));
+
+#else
+	Logger::Logger* logger = Logger::Logger::GetLogger("Backtrace");
+	logger->Error(Languages::TextSigSegvReceived, Utils::Integer::IntegerToHex(reinterpret_cast<unsigned long>(info->si_addr), 8));
+#endif
+
+	exit(EXIT_FAILURE);
 }
 
 char readFromStdIn(const time_t sec, const long int usec)
@@ -121,6 +135,13 @@ int main (int argc, char* argv[])
 	signal(SIGINT, shutdownRailControlSignal);
 	signal(SIGTERM, shutdownRailControlSignal);
 
+	struct sigaction sa;
+	sa.sa_sigaction = segvHandler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = SA_SIGINFO;
+	sigaction(SIGSEGV, &sa, nullptr);
+	sigaction(SIGABRT, &sa, nullptr);
+
 	const string RailControl = "RailControl";
 	Utils::Utils::SetThreadName(RailControl);
 
@@ -141,6 +162,8 @@ int main (int argc, char* argv[])
 	logger->Info(Languages::TextStarting, RailControl);
 	logger->Info(Languages::TextVersion, GetVersionInfoRailControlVersion());
 	logger->Info(Languages::TextCompileDate, Utils::Utils::TimestampToDate(GetVersionInfoCompileTimestamp()));
+	logger->Info(Languages::TextCompiler, GetCompiler());
+	logger->Info(Languages::TextOs, GetOS());
 	logger->Info(Languages::TextGitHash, GetVersionInfoGitHash());
 	logger->Info(Languages::TextGitDate, Utils::Utils::TimestampToDate(GetVersionInfoGitTimestamp()));
 
@@ -165,7 +188,7 @@ int main (int argc, char* argv[])
 		configFileName = configFileDefaultName;
 	}
 
-	if (configFileName.compare(configFileDefaultName) == 0 && !Utils::Utils::FileExists(configFileDefaultName))
+	if ((configFileName.compare(configFileDefaultName) == 0) && (!Utils::Utils::FileExists(configFileDefaultName)))
 	{
 		Utils::Utils::CopyFile(logger, "railcontrol.conf.dist", configFileDefaultName);
 	}
@@ -181,21 +204,23 @@ int main (int argc, char* argv[])
 		Manager m(config);
 
 		// wait for q or r followed by \n or SIGINT or SIGTERM
+		// poll every 100 ms so that a shutdown request is noticed quickly
+		// (a condition variable can not be used, because the shutdown request may come from a signal handler)
 		do
 		{
 			if (!isatty(STDIN_FILENO) || silent)
 			{
-				Utils::Utils::SleepForSeconds(1);
+				Utils::Utils::SleepForMilliseconds(100);
 			}
 			else
 			{
-				input = readFromStdIn(1, 0);
+				input = readFromStdIn(0, 100000);
 			}
 		} while ((input != 'q') && (input != 'r') && !isShutdownRunning());
 
 		logger->Info(Languages::TextShutdownRailControl);
 
-	}	// here the destructor of manager is called and RailControl is shut down
+	}	// here the destructor of Manager is called and RailControl is shut down
 
 	// read all chars in queue of STDIN
 	while (readFromStdIn(0, 1));

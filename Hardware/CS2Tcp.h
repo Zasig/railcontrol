@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -35,11 +35,11 @@ namespace Hardware
 			CS2Tcp& operator=(const CS2Tcp&) = delete;
 
 			CS2Tcp(const HardwareParams* params);
+			~CS2Tcp();
 
 			static void GetArgumentTypesAndHint(std::map<unsigned char,ArgumentType>& argumentTypes, std::string& hint)
 			{
 				argumentTypes[1] = ArgumentTypeIpAddress;
-				argumentTypes[2] = ArgumentTypeMainSecundary;
 				hint = Languages::GetText(Languages::TextHintCs2Tcp);
 			}
 

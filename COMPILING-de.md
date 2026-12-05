@@ -18,6 +18,9 @@ RailControl ist angwiesen auf eine Posix-Umgebung. Windows bietet dies von Haus 
 gcc-g++
 make
 git
+libsqlite3-devel
+zlib-devel
+ImageMagick
 ```
 
 Nach der Installation von Cygwin können in einem Cygwin-Terminal der Quellcode geholt werden:
@@ -58,7 +61,7 @@ Cygwin gibt es zwar noch in einer 32-Bit Variante, diese wird jedoch nur noch mi
 Auf debian-basierten System  können die nötigen Entwickler-Werkzeuge in einem Terminal folgendermassen installiert werden (je nach Distribution kann dies etwas abweichen):
 
 ```
-sudo apt-get install g++ binutils make git
+sudo apt-get install g++ binutils make git libsqlite3-dev zlib1g-dev imagemagick
 ```
 
 Nach der Installation der Entwickler-Werkzeuge kann der Quellcode geholt werden:
@@ -93,6 +96,39 @@ Ein Update kann folgendermassen durchgeführt werden:
 git pull
 make
 ```
+## Kompilieren mit cmake
+
+cmake Unterstützung befindet sich noch in Entwicklung. Falls das Bauen mit cmake
+nicht klappt, benutze GNU Make.
+
+Konfiguriere das Bauen außerhalb der Quelltextverzeichnisse
+
+```
+cmake -B build
+```
+
+Kompilieren RailControl mittels
+
+```
+cmake --build build
+```
+
+Installiere RailControl (als root) mittels
+
+```
+cmake --install build
+```
+
+### cmake Entwickler-Modus
+
+Um RailControl zu entwickeln, "installiere" RailControl in die Git Arbeitskopie.
+Das Ergebnis ist ähnlich zum Bauen mit GNU Make.
+
+```
+cmake -B build -DINSTALL_IN_PLACE=1
+cmake --build build
+cmake --install build
+```
 
 # Kompilieren unter Mac OS X
 
@@ -100,6 +136,12 @@ Die nötigen Entwickler-Werkzeuge können in einem Terminal folgendermassen inst
 
 ```
 sudo xcode-select --install
+```
+
+SQLite und zlib können mit [Homebrew](https://brew.sh/) installiert werden:
+
+```
+brew install sqlite zlib imagemagick
 ```
 
 Nach der Installation der Entwickler-Werkzeuge kann der Quellcode geholt werden:

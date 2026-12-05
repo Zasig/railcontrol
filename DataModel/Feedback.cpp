@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -84,9 +84,12 @@ namespace DataModel
 	}
 
 	void Feedback::SetState(Logger::Logger* logger,
-		const FeedbackState newState)
+		const FeedbackState newState,
+		const Address newLocoAddress)
 	{
-		FeedbackState state = static_cast<FeedbackState>(newState != inverted);
+		const FeedbackState state = static_cast<FeedbackState>(newState != inverted);
+		bool locoAddressChanged = false;
+		bool stateChanged = false;
 		{
 			std::lock_guard<std::mutex> Guard(updateMutex);
 			if (state == FeedbackStateFree)
@@ -99,32 +102,57 @@ namespace DataModel
 				return;
 			}
 
-			const unsigned char oldStateCounter = stateCounter;
+			stateChanged = (stateCounter == 0);
 			stateCounter = MaxStateCounter;
 
-			if (oldStateCounter > 0)
+			// The loco address can be reported while the feedback is already occupied.
+			if ((newLocoAddress != AddressNone) && (newLocoAddress != locoAddress))
 			{
-				return;
+				locoAddress = newLocoAddress;
+				locoAddressChanged = true;
 			}
 		}
 
+		if (locoAddressChanged)
+		{
+			logger->Info(Languages::TextFeedbackLocoAddress, GetName(), newLocoAddress);
+		}
+
+		if (!stateChanged)
+		{
+			if (locoAddressChanged)
+			{
+				UpdateTrackState(FeedbackStateOccupied, newLocoAddress);
+			}
+			return;
+		}
+
 		manager->FeedbackPublishState(this);
-		UpdateTrackState(FeedbackStateOccupied);
+		UpdateTrackState(FeedbackStateOccupied, newLocoAddress);
 
 		Route* route = manager->GetRoute(routeId);
 		if (route)
 		{
-			route->Execute(logger, (track ? track->GetLocoBase() : ObjectIdentifier()));
+			std::thread t(ExecuteRouteStatic, route, logger, (track ? track->GetLocoBase() : ObjectIdentifier()));
+			t.detach();
 		}
 	}
 
-	void Feedback::UpdateTrackState(const FeedbackState state)
+	void Feedback::ExecuteRouteStatic(Route* route,
+		Logger::Logger* logger,
+		const ObjectIdentifier objectIdentifier)
+	{
+		Utils::Utils::SetThreadName("ExecuteRouteStatic");
+		route->Execute(logger, objectIdentifier);
+	}
+
+	void Feedback::UpdateTrackState(const FeedbackState state, const Address locoAddress)
 	{
 		if (!track)
 		{
 			return;
 		}
-		track->SetFeedbackState(GetID(), state);
+		track->SetFeedbackState(GetID(), state, locoAddress);
 	}
 
 	void Feedback::Debounce()
@@ -141,6 +169,7 @@ namespace DataModel
 			{
 				return;
 			}
+			locoAddress = AddressNone;
 		}
 		manager->FeedbackPublishState(this);
 		UpdateTrackState(FeedbackStateFree);

@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -43,7 +43,9 @@ namespace Server { namespace Web
 			static HtmlTag HtmlTagSelectSelectRouteApproach(const DataModel::SelectRouteApproach selectRouteApproach,
 				const bool addDefault = true);
 
-			static HtmlTag HtmlTagControlArgument(const unsigned char argNr, const ArgumentType type, const std::string& value);
+			static HtmlTag HtmlTagControlArgument(const HardwareType hardwareType, const unsigned char argNr, const ArgumentType type, const std::string& value);
+			static std::string DefaultIpAddress(const HardwareType hardwareType);
+
 
 			template<class T>
 			static HtmlTag HtmlTagMatchKey(const std::map<std::string,T>& matchKeyMap,

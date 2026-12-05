@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -32,7 +32,7 @@ namespace Server { namespace Web
 			inline HtmlTagButtonCancel()
 			:	HtmlTagButton(HtmlTag("span").AddContent("&#x2718;"), "popup_cancel")
 			{
-				AddAttribute("onclick", "document.getElementById('popup').style.display = 'none'; return false;");
+				AddAttribute("onclick", "cancelEditForm(); return false;");
 				AddClass("wide_button");
 			}
 	};

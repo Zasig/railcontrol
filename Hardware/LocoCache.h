@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -89,7 +89,8 @@ namespace Hardware
 				locoId(LocoNone),
 				protocol(ProtocolNone),
 				address(AddressNone),
-				type(LocoTypeLoco),
+				type(LocoTypeNone),
+				mfxUid(0),
 				matchKey("")
 			{
 			}
@@ -147,6 +148,16 @@ namespace Hardware
 			inline void SetType(LocoType type)
 			{
 				this->type = type;
+			}
+
+			inline uint32_t GetMfxUid() const
+			{
+				return mfxUid;
+			}
+
+			inline void SetMfxUid(const uint32_t uid)
+			{
+				mfxUid = uid;
 			}
 
 			inline void SetFunction(const DataModel::LocoFunctionNr nr,
@@ -211,6 +222,7 @@ namespace Hardware
 			Protocol protocol;
 			Address address;
 			LocoType type;
+			uint32_t mfxUid;
 			std::string matchKey;
 			DataModel::LocoFunctions functions;
 			std::vector<LocoCacheEntrySlave> slaves;

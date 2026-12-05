@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -20,21 +20,27 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <atomic>
+#include <map>
+#include <mutex>
+
 #include "DataModel/AccessoryBase.h"
 #include "DataModel/LocoFunctions.h"
 #include "Hardware/Capabilities.h"
 #include "Hardware/HardwareInterface.h"
 #include "Hardware/HardwareParams.h"
 #include "Hardware/LocoCache.h"
+#include "Hardware/Protocols/DecoderHandlerMfx.h"
 #include "Logger/Logger.h"
 #include "Utils/Integer.h"
 
-// CAN protocol specification at http://streaming.maerklin.de/public-media/cs2/cs2CAN-Protokoll-2_0.pdf
-// Very interesting is also http://www.mbernstein.de/modellbahn/can/bem.htm
+// CAN protocol specification:  https://streaming.maerklin.de/public-media/cs2/cs2CAN-Protokoll-2_0.pdf
+// Additions to CAN protocol:   http://www.mbernstein.de/modellbahn/can/bem.htm
+// Additions to CAN protocol:   https://modellbahn.mahrer.net/technisches/maerklin_can/
 
 namespace Hardware { namespace Protocols
 {
-	class MaerklinCANCommon
+	class MaerklinCANCommon : protected DecoderHandlerMfx
 	{
 		public:
 			MaerklinCANCommon() = delete;
@@ -55,8 +61,9 @@ namespace Hardware { namespace Protocols
 				const DataModel::AccessoryState state,
 				const bool on);
 
-			void ProgramRead(const ProgramMode mode, const Address address, const CvNumber cv);
-			void ProgramWrite(const ProgramMode mode, const Address address, const CvNumber cv, const CvValue value);
+			void ProgramReadMfx(const Address address);
+			void ProgramRead(const ProgramMode mode, const Address address, const CvNumber cv, const uint8_t count = 1);
+			void ProgramWrite(const ProgramMode mode, const Address address, const CvNumber cv, const CvValue value) override;
 
 			static inline DataModel::LocoFunctionIcon MapLocoFunctionCs2ToRailControl(const uint8_t input)
 			{
@@ -75,30 +82,31 @@ namespace Hardware { namespace Protocols
 			}
 
 		protected:
+			void ReadMfxCVValue(const Address sid, const CvNumber cv, const CvIndex index, const uint8_t count) override;
+
 			inline MaerklinCANCommon(const std::string& uid,
 				ControlID controlID,
 				Manager* manager,
-				const bool isCs2Main,
+				const bool isCs2MainEmulation,
 				Logger::Logger* logger)
-			:	run(true),
-				manager(manager),
-				logger(logger),
-				uid(Utils::Integer::HexToInteger(uid, 0)),
+			:	DecoderHandlerMfx(manager, controlID, logger),
+				run(true),
+				uid(Utils::Integer::HexToInteger(uid)),
 				hash(CalcHash(this->uid)),
+				mfxCounter(0),
 				hasCs2Main(false),
-				isCs2Main(isCs2Main),
-				controlID(controlID)
+				isCs2MainEmulation(isCs2MainEmulation)
 			{
-				logger->Debug(Languages::TextMyUidHash, uid, Utils::Integer::IntegerToHex(hash));
+				logger->Debug(Languages::TextMaerklinCanStarting, uid, Utils::Integer::IntegerToHex(hash, 4), Languages::GetOnOff(isCs2MainEmulation));
 			}
 
 			void Init();
+			void Stop();
 
 			virtual ~MaerklinCANCommon();
 
 			void Parse(const unsigned char* buffer);
 
-			void Ping();
 			void RequestLoks();
 
 			void ReceiverInternal();
@@ -113,22 +121,24 @@ namespace Hardware { namespace Protocols
 
 			virtual void CacheUpdateSlaves() = 0;
 
+			void IncrementMfxCounter();
+
 
 			static const unsigned char CANCommandBufferLength = 13;
 
-			volatile bool run;
-
-			Manager* manager;
-
-			Logger::Logger* logger;
+			std::atomic_bool run;
 
 		protected:
 			// Enums and methods needed by derived classes (like CS2Client)
 			typedef unsigned char CanLength;
+			typedef uint16_t MfxCounter;
 
 			enum CanCommand : unsigned char
 			{
 				CanCommandSystem            = 0x00,
+				CanCommandDiscovery         = 0x01,
+				CanCommandMfxBind           = 0x02,
+				CanCommandMfxVerify         = 0x03,
 				CanCommandLocoSpeed         = 0x04,
 				CanCommandLocoDirection     = 0x05,
 				CanCommandLocoFunction      = 0x06,
@@ -137,6 +147,7 @@ namespace Hardware { namespace Protocols
 				CanCommandAccessory         = 0x0B,
 				CanCommandS88Event          = 0x11,
 				CanCommandPing              = 0x18,
+				CanCommandBootloaderCan     = 0x1B,
 				CanCommandRequestConfigData = 0x20,
 				CanCommandConfigData        = 0x21,
 				CanCommandHello             = 0x42
@@ -144,8 +155,9 @@ namespace Hardware { namespace Protocols
 
 			enum CanSubCommand : unsigned char
 			{
-				CanSubCommandStop = 0x00,
-				CanSubCommandGo   = 0x01
+				CanSubCommandStop       = 0x00,
+				CanSubCommandGo         = 0x01,
+				CanSubCommandMfxCounter = 0x09
 			};
 
 			enum CanResponse : unsigned char
@@ -179,26 +191,6 @@ namespace Hardware { namespace Protocols
 				CanDeviceCs2Secondary   = 0xfff0, // undocumented
 				CanDeviceCs2Main        = 0xffff
 			};
-
-//				enum CanFileType : uint8_t
-//				{
-//					CanFileTypeNone,
-//					CanFileTypeLokinfo,
-//					CanFileTypeLoknamen,
-//					CanFileTypeMaginfo,
-//					CanFileTypeLokdb,
-//					CanFileTypeLang,
-//					CanFileTypeLdbver,
-//					CanFileTypeLangver,
-//					CanFileTypeLoks,
-//					CanFileTypeMags,
-//					CanFileTypeGbs,
-//					CanFileTypeFs,
-//					CanFileTypeLokstat,
-//					CanFileTypeMagstat,
-//					CanFileTypeGbsstat,
-//					CanFileTypeFsstat
-//				};
 
 			enum LocoFunctionCs2Icon : uint8_t
 			{
@@ -287,6 +279,7 @@ namespace Hardware { namespace Protocols
 				LocoFunctionCs2IconBreak2
 			};
 
+
 			typedef unsigned char CanPrio;
 			typedef uint32_t CanUid;
 			typedef uint16_t CanHash;
@@ -302,6 +295,19 @@ namespace Hardware { namespace Protocols
 				size_t crcSize;
 			};
 
+			enum ConfigRequestType : uint8_t
+			{
+				ConfigRequestLocoNames,
+				ConfigRequestLocoInfo,
+				ConfigRequestVersion
+			};
+
+			struct ConfigRequest
+			{
+				ConfigRequestType type;
+				std::string data;
+				uint8_t frames; // number of follow-up frames received
+			};
 			inline void ParseAddressProtocol(const unsigned char* const buffer,
 				Address& address,
 				Protocol& protocol,
@@ -372,18 +378,44 @@ namespace Hardware { namespace Protocols
 				return Utils::Integer::DataBigEndianToInt(buffer + 5);
 			}
 
+			static inline bool MaerklinCANDiscoveryIsMfx(const uint8_t protocol)
+			{
+				return protocol <= 32 || (protocol >= 64 && protocol <= 96);
+			}
+
 			void ParseCommandSystem(const unsigned char* const buffer);
 			void ParseCommandLocoSpeed(const unsigned char* const buffer);
 			void ParseCommandLocoDirection(const unsigned char* const buffer);
 			void ParseCommandLocoFunction(const unsigned char* const buffer);
 			void ParseCommandAccessory(const unsigned char* const buffer);
+			void ParseResponseDiscovery(const unsigned char* const buffer);
+			void ParseResponseMfxBind(const unsigned char* const buffer);
+			void ParseResponseMfxVerify(const unsigned char* const buffer);
 			void ParseResponseLocoSpeed(const unsigned char* const buffer);
 			void ParseResponseLocoDirection(const unsigned char* const buffer);
 			void ParseResponseLocoFunction(const unsigned char* const buffer);
 			void ParseResponseAccessory(const unsigned char* const buffer);
 			void ParseCommandPing(const unsigned char* const buffer);
+			void ParseCommandBootloaderCan(const unsigned char* const buffer);
+
 			void ParseCommandRequestConfigData(const unsigned char* const buffer);
-			void SendCompressedFile(const std::string& dataPlain, const unsigned char* fileName = nullptr);
+
+			std::string GetMs2LocoNames(const size_t offset,
+				const size_t count) const;
+
+			std::string GetMs2LocoInfo(const std::string& name) const;
+
+			void SendCompressedFile(const std::string& dataPlain,
+				const unsigned char* fileName = nullptr);
+
+			void SendUncompressedFile(const std::string& data,
+				const unsigned char* fileName,
+				const CanHash destinationHash);
+
+			void SendFile(const std::vector<unsigned char>& data,
+				const uint32_t dataSize,
+				const unsigned char* fileName,
+				const CanHash* destinationHash = nullptr);
 
 			void DeleteCanFile(CanFile* canFile);
 
@@ -400,6 +432,7 @@ namespace Hardware { namespace Protocols
 			void ParseResponseS88Event(const unsigned char* const buffer);
 			void ParseResponseReadConfig(const unsigned char* const buffer);
 			void ParseResponsePing(const unsigned char* const buffer);
+			void ParseResponseBootloaderCan(const unsigned char* const buffer);
 
 			bool ParseCs2FileKeyValue(const std::string& line, std::string& key, std::string& value);
 			bool ParseCs2FileSubkeyValue(const std::string& line, std::string& key, std::string& value);
@@ -411,6 +444,8 @@ namespace Hardware { namespace Protocols
 			void ParseCs2FileLocomotives(std::deque<std::string>& lines);
 			void ParseCs2File(std::deque<std::string>& lines);
 
+			static const char* DeviceTypeAsString(const uint16_t deviceType);
+
 			static CanFileCrc CalcCrc(const unsigned char *data, const size_t length);
 
 			static CanHash CalcHash(const CanUid uid);
@@ -418,6 +453,13 @@ namespace Hardware { namespace Protocols
 
 			void Wait(const unsigned int duration) const;
 			void PingSender();
+			void SendPing();
+			void SendBootloaderCan();
+			void VerifyAllMfxLocos();
+			Address RegisterMfxDiscovery(const MfxUid mfxUid);
+			bool IsPendingMfxBinding(const MfxUid mfxUid, const Address sid) const;
+			void SendMfxBind(const MfxUid mfxUid, const Address sid);
+			void SendMfxVerify(const MfxUid mfxUid, const Address sid);
 
 			inline void SendInternal(const unsigned char* buffer)
 			{
@@ -428,14 +470,20 @@ namespace Hardware { namespace Protocols
 
 			CanUid uid;
 			CanHash hash;
-			volatile bool hasCs2Main;
-			const bool isCs2Main;
+			MfxCounter mfxCounter;
+			std::atomic_bool hasCs2Main; // true if a CS2 main station is detected on the CAN bus
+			const bool isCs2MainEmulation; // true if this is a CS2 main station emulation (e.g. for a CS2 secondary station or an MS2)
 			std::thread receiverThread;
 			std::thread pingThread;
 
 			std::vector<struct CanFile> canFiles;
+			std::map<CanHash,ConfigRequest> configRequests;
+			std::map<MfxUid,Address> pendingMfxBindings;
+			std::mutex pendingMfxVerificationsMutex;
+			std::map<MfxUid,Address> pendingMfxVerifications;
 
-			ControlID controlID;
+			static const uint8_t EmulateCS2VersionMajor = 4;
+			static const uint8_t EmulateCS2VersionMinor = 3;
 
 			static const uint8_t MaxNrOfCs2FunctionIcons = 128;
 			static const DataModel::LocoFunctionIcon LocoFunctionMapCs2ToRailControl[MaxNrOfCs2FunctionIcons];

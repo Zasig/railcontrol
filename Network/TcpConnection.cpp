@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -19,6 +19,7 @@ along with RailControl; see the file LICENCE. If not see
 */
 
 #include <arpa/inet.h>
+#include <sys/socket.h>   // shutdown
 #include <unistd.h>   // close & TEMP_FAILURE_RETRY;
 
 #include "Network/Select.h"
@@ -33,11 +34,21 @@ namespace Network
 {
 	void TcpConnection::Terminate() const
 	{
-		if (connected)
+		std::lock_guard<std::mutex> guard(socketMutex);
+		if (connected.exchange(false))
 		{
-			connected = false;
 			close(connectionSocket);
 		}
+	}
+
+	void TcpConnection::ShutdownReceive() const
+	{
+		std::lock_guard<std::mutex> guard(socketMutex);
+		if ((connectionSocket == 0) || (!connected))
+		{
+			return;
+		}
+		shutdown(connectionSocket, SHUT_RD);
 	}
 
 	int TcpConnection::Send(const unsigned char* buffer, const size_t bufferLength, const int flags) const
