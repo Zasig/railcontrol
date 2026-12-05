@@ -382,6 +382,11 @@ class Manager
 
 		const std::map<std::string,DataModel::Feedback*> FeedbackListByName() const;
 		const std::map<RouteID,std::string> RoutesOfTrack(const TrackID trackID) const;
+
+		// true if a route other than excludeRoute, reserved or locked by locoBaseIdentifier, locks the object
+		bool IsObjectLockedByOtherRoute(const DataModel::ObjectIdentifier& object,
+			const DataModel::ObjectIdentifier& locoBaseIdentifier,
+			const RouteID excludeRoute) const;
 		const std::map<std::string,FeedbackID> FeedbacksOfTrack(const TrackID trackID) const;
 
 		const std::map<std::string,DataModel::FeedbackConfig> FeedbackConfigByName() const;

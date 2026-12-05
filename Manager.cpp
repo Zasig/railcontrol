@@ -2736,6 +2736,28 @@ const map<string,DataModel::Feedback*> Manager::FeedbackListByName() const
 	return out;
 }
 
+bool Manager::IsObjectLockedByOtherRoute(const ObjectIdentifier& object,
+	const ObjectIdentifier& locoBaseIdentifier,
+	const RouteID excludeRoute) const
+{
+	std::lock_guard<std::mutex> guard(routeMutex);
+	for (auto& routeEntry : routes)
+	{
+		const Route* route = routeEntry.second;
+		if (route->GetID() == excludeRoute
+			|| route->GetLockState() == LockableItem::LockStateFree
+			|| route->GetLocoBase() != locoBaseIdentifier)
+		{
+			continue;
+		}
+		if (route->LocksObject(object))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 const map<RouteID,string> Manager::RoutesOfTrack(const TrackID trackID) const
 {
 	map<RouteID,string> out;

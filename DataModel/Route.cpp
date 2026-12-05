@@ -296,29 +296,37 @@ namespace DataModel
 			return false;
 		}
 
+		// Remember what this loco already held before, so that a failing reservation
+		// does not release elements the loco still needs for its current route.
+		bool releaseToTrack = false;
 		if (automode == AutomodeYes)
 		{
 			Track* track = manager->GetTrack(toTrack);
-			if (!track
-				|| !track->CanSetLocoBaseOrientation(toOrientation)
-				|| !track->Reserve(logger, locoBaseIdentifier)
-				|| !track->SetLocoBaseOrientation(toOrientation))
+			const bool toTrackWasReserved = track && (track->GetLocoBase() == locoBaseIdentifier);
+			const bool reserved = track
+				&& track->CanSetLocoBaseOrientation(toOrientation)
+				&& track->Reserve(logger, locoBaseIdentifier);
+			releaseToTrack = reserved && !toTrackWasReserved;
+			if (!reserved || !track->SetLocoBaseOrientation(toOrientation))
 			{
-				logger->Debug(Languages::TextUnableToReserveRouteToTrack, GetName(), track->GetName());
-				ReleaseInternal(logger, locoBaseIdentifier);
+				logger->Debug(Languages::TextUnableToReserveRouteToTrack, GetName(), track ? track->GetName() : "");
+				RollbackReserve(logger, locoBaseIdentifier, 0, releaseToTrack);
 				return false;
 			}
 		}
 
-		for (auto relation : relationsAtLock)
+		for (size_t i = 0; i < relationsAtLock.size(); ++i)
 		{
+			Relation* relation = relationsAtLock[i];
 			bool result = relation->Reserve(logger, locoBaseIdentifier);
 			if (!result)
 			{
 				const Object* object = relation->GetObject2();
 				const string objectName = object ? object->GetName() : Languages::GetText(Languages::TextUnknownElement);
 				logger->Debug(Languages::TextUnableToReserveRouteElement, GetName(), objectName);
-				ReleaseInternalWithToTrack(logger, locoBaseIdentifier);
+				// the relation itself may be reserved even if its target could not be reserved
+				relation->LockableItem::Release(logger, locoBaseIdentifier);
+				RollbackReserve(logger, locoBaseIdentifier, i, releaseToTrack);
 				return false;
 			}
 		}
@@ -398,7 +406,7 @@ namespace DataModel
 
 		for (auto relation : relationsAtLock)
 		{
-			relation->Release(logger, locoBaseIdentifier);
+			ReleaseRelation(logger, relation, locoBaseIdentifier);
 		}
 
 		return LockableItem::Release(logger, locoBaseIdentifier);
@@ -406,12 +414,67 @@ namespace DataModel
 
 	void Route::ReleaseInternalWithToTrack(Logger::Logger* logger, const ObjectIdentifier& locoBaseIdentifier)
 	{
-		Track* track = manager->GetTrack(toTrack);
-		if (track)
-		{
-			track->Release(logger, locoBaseIdentifier);
-		}
+		ReleaseToTrack(logger, locoBaseIdentifier);
 		ReleaseInternal(logger, locoBaseIdentifier);
+	}
+
+	void Route::ReleaseRelation(Logger::Logger* logger, Relation* relation, const ObjectIdentifier& locoBaseIdentifier)
+	{
+		const ObjectIdentifier object(relation->ObjectType2(), relation->ObjectID2());
+		if (locoBaseIdentifier.IsSet() && manager->IsObjectLockedByOtherRoute(object, locoBaseIdentifier, GetID()))
+		{
+			// the loco still needs the target for another route, release only the relation itself
+			relation->LockableItem::Release(logger, locoBaseIdentifier);
+			return;
+		}
+		relation->Release(logger, locoBaseIdentifier);
+	}
+
+	void Route::ReleaseToTrack(Logger::Logger* logger, const ObjectIdentifier& locoBaseIdentifier)
+	{
+		Track* track = manager->GetTrack(toTrack);
+		if (!track)
+		{
+			return;
+		}
+		const ObjectIdentifier object(ObjectTypeTrack, toTrack);
+		if (locoBaseIdentifier.IsSet() && manager->IsObjectLockedByOtherRoute(object, locoBaseIdentifier, GetID()))
+		{
+			return;
+		}
+		track->Release(logger, locoBaseIdentifier);
+	}
+
+	void Route::RollbackReserve(Logger::Logger* logger,
+		const ObjectIdentifier& locoBaseIdentifier,
+		const size_t nrOfReservedRelations,
+		const bool releaseToTrack)
+	{
+		for (size_t i = 0; i < nrOfReservedRelations; ++i)
+		{
+			ReleaseRelation(logger, relationsAtLock[i], locoBaseIdentifier);
+		}
+		if (releaseToTrack)
+		{
+			ReleaseToTrack(logger, locoBaseIdentifier);
+		}
+		LockableItem::Release(logger, locoBaseIdentifier);
+	}
+
+	bool Route::LocksObject(const ObjectIdentifier& identifier) const
+	{
+		if (automode == AutomodeYes && identifier == ObjectIdentifier(ObjectTypeTrack, toTrack))
+		{
+			return true;
+		}
+		for (auto relation : relationsAtLock)
+		{
+			if (relation->CompareObject2(identifier))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	bool Route::ObjectIsPartOfRoute(const ObjectIdentifier& identifier) const
