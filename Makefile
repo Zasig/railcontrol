@@ -11,8 +11,8 @@ GIT_TIMESTAMP=$(shell git log -1 --format=%at)
 GIT_DIRTY=$(shell git status -s | wc -l)
 endif
 
-CXXFLAGS=-I. -g -O2 -Wall -Wextra -pedantic -Werror -Wno-missing-braces -std=c++11 -D_GNU_SOURCE -DHTML_DATA_PATH=\"./html\"
-CXXFLAGSAMALGAMATION=-I. -g -O2 -Wall -Wextra -pedantic -Werror -Wno-missing-braces -std=c++11
+CXXFLAGS=-I. -g -O2 -Wall -Wextra -pedantic -Werror -Wno-missing-braces -std=c++11 -DNOUPDATECHECK -D_GNU_SOURCE -DHTML_DATA_PATH=\"./html\"
+CXXFLAGSAMALGAMATION=-I. -g -O2 -Wall -Wextra -pedantic -Werror -Wno-missing-braces -std=c++11 -DNOUPDATECHECK
 LDFLAGS=-g
 LIBS=-lpthread -ldl -lsqlite3 -lz
 LIBSAMALGAMATION=-lpthread -ldl -lsqlite3 -lz
