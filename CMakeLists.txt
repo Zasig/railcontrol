@@ -381,6 +381,9 @@ else()
 	install(DIRECTORY html DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/railcontrol)
 endif()
 
+# Fork: disable the railcontrol.org update check, it always reports an update for fork commits
+target_compile_definitions(railcontrol PRIVATE NOUPDATECHECK)
+
 install(TARGETS ${PROJECT_NAME} DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES railcontrol.conf.dist TYPE SYSCONF RENAME railcontrol.conf)
 
