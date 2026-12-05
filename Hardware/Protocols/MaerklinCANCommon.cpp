@@ -96,6 +96,8 @@ namespace Hardware { namespace Protocols
 			SendBootloaderCan();
 			Utils::Utils::SleepForMilliseconds(100);
 			SendPing();
+			Wait(2);
+			Ms2LocoImport();
 			if (isCs2MainEmulation)
 			{
 				// The MS2 starts discovery with a one-byte, zero-range request.
@@ -513,6 +515,230 @@ namespace Hardware { namespace Protocols
 			}
 			SendMfxVerify(mfxLoco.first, mfxLoco.second);
 			Wait(5);
+		}
+	}
+
+	void MaerklinCANCommon::Ms2LocoImport()
+	{
+		if (!run || !ms2Detected || (hasCs2Main && !isCs2MainEmulation))
+		{
+			// a CS2 main station provides its loco list itself
+			return;
+		}
+		if (!ms2LocoListRequested)
+		{
+			RequestMs2LocoList();
+			return;
+		}
+		std::string retry;
+		{
+			std::lock_guard<std::mutex> guard(ms2Mutex);
+			if (std::chrono::steady_clock::now() - ms2LastRequest < std::chrono::seconds(10))
+			{
+				return;
+			}
+			if (!ms2LocoListReceived)
+			{
+				retry = "[lokliste]";
+			}
+			else if (ms2CurrentLoco.empty())
+			{
+				return;
+			}
+			else if (++ms2Retries > 3)
+			{
+				logger->Debug("MS2: no data received for loco " + ms2CurrentLoco + ", skipping");
+				ms2CurrentLoco.clear();
+			}
+			else
+			{
+				retry = ms2CurrentLoco;
+			}
+		}
+		if (retry.empty())
+		{
+			RequestNextMs2Loco();
+			return;
+		}
+		if (retry.compare("[lokliste]") == 0)
+		{
+			RequestMs2LocoList();
+			return;
+		}
+		RequestMs2LocoInfo(retry);
+	}
+
+	void MaerklinCANCommon::RequestMs2LocoList()
+	{
+		ms2LocoListRequested = true;
+		{
+			std::lock_guard<std::mutex> guard(ms2Mutex);
+			ms2LastRequest = std::chrono::steady_clock::now();
+		}
+		logger->Debug("MS2: requesting loco list");
+		unsigned char buffer[CANCommandBufferLength];
+		CreateCommandHeader(buffer, CanCommandRequestConfigData, CanResponseCommand, 8);
+		std::memcpy(buffer + 5, "lokliste", 8);
+		SendInternal(buffer);
+	}
+
+	void MaerklinCANCommon::RequestMs2LocoInfo(const std::string& name)
+	{
+		{
+			std::lock_guard<std::mutex> guard(ms2Mutex);
+			ms2LastRequest = std::chrono::steady_clock::now();
+		}
+		logger->Debug("MS2: requesting data of loco " + name);
+		unsigned char buffer[CANCommandBufferLength];
+		CreateCommandHeader(buffer, CanCommandRequestConfigData, CanResponseCommand, 8);
+		std::memcpy(buffer + 5, "lokinfo", 7);
+		SendInternal(buffer);
+		// the loco name follows in two frames with up to 16 characters together,
+		// the MS2 ignores the request if the frames follow each other too fast
+		for (size_t part = 0; part < 2; ++part)
+		{
+			Utils::Utils::SleepForMilliseconds(20);
+			CreateCommandHeader(buffer, CanCommandRequestConfigData, CanResponseCommand, 8);
+			const size_t start = part * 8;
+			if (name.length() > start)
+			{
+				std::memcpy(buffer + 5, name.c_str() + start, std::min<size_t>(8, name.length() - start));
+			}
+			SendInternal(buffer);
+		}
+	}
+
+	void MaerklinCANCommon::RequestNextMs2Loco()
+	{
+		std::string name;
+		{
+			std::lock_guard<std::mutex> guard(ms2Mutex);
+			ms2CurrentLoco.clear();
+			ms2Retries = 0;
+			while (name.empty() && ms2PendingLocos.size())
+			{
+				name = ms2PendingLocos.front();
+				ms2PendingLocos.pop_front();
+			}
+			if (name.empty())
+			{
+				return;
+			}
+			ms2CurrentLoco = name;
+		}
+		RequestMs2LocoInfo(name);
+	}
+
+	static std::string TrimMs2(const std::string& line)
+	{
+		// the MS2 pads its text with spaces and zero bytes
+		const size_t start = line.find_first_not_of(" \t\r");
+		if (start == std::string::npos)
+		{
+			return "";
+		}
+		const size_t end = line.find_last_not_of(" \t\r");
+		return line.substr(start, end - start + 1);
+	}
+
+	void MaerklinCANCommon::ParseMs2ConfigData(const std::string& text)
+	{
+		std::deque<std::string> rawLines;
+		Utils::Utils::SplitString(text, "\n", rawLines);
+		std::deque<std::string> lines;
+		for (const std::string& rawLine : rawLines)
+		{
+			const std::string line = TrimMs2(rawLine);
+			if (line.length())
+			{
+				lines.push_back(line);
+			}
+		}
+		if (lines.empty())
+		{
+			return;
+		}
+		if (lines.front().compare("[lokliste]") == 0)
+		{
+			ParseMs2LocoList(lines);
+		}
+		else if (lines.front().compare("[lokomotive]") == 0)
+		{
+			ParseMs2LocoInfo(lines);
+		}
+	}
+
+	void MaerklinCANCommon::ParseMs2LocoList(const std::deque<std::string>& lines)
+	{
+		std::deque<std::string> names;
+		for (const std::string& line : lines)
+		{
+			if (line.compare(0, 6, ".name=") == 0 && line.length() > 6)
+			{
+				names.push_back(line.substr(6));
+			}
+		}
+		logger->Debug("MS2: loco list received with " + std::to_string(names.size()) + " locos");
+		ms2LocoListReceived = true;
+		{
+			std::lock_guard<std::mutex> guard(ms2Mutex);
+			ms2PendingLocos = names;
+		}
+		RequestNextMs2Loco();
+	}
+
+	void MaerklinCANCommon::ParseMs2LocoInfo(const std::deque<std::string>& lines)
+	{
+		// convert to the lokomotive.cs2 format of a CS2:
+		// - keys are indented by a space
+		// - the MS2 lists the functions without number, F0..F15 in .fkt, F16.. in .fkt2
+		// - unused functions (typ=0) and functions without duration (dauer=0) are dropped
+		std::deque<std::string> cs2Lines;
+		cs2Lines.push_back("[lokomotive]");
+		std::string name;
+		unsigned int functionNr = 0;
+		for (const std::string& line : lines)
+		{
+			if (line[0] == '[')
+			{
+				continue;
+			}
+			if (line.compare("lok") == 0)
+			{
+				cs2Lines.push_back("lokomotive");
+				continue;
+			}
+			if (line[0] != '.')
+			{
+				continue;
+			}
+			if (line.compare(".fkt") == 0 || line.compare(".fkt2") == 0)
+			{
+				cs2Lines.push_back(" " + line);
+				cs2Lines.push_back(" ..nr=" + std::to_string(functionNr));
+				++functionNr;
+				continue;
+			}
+			if (line.compare("..typ=0") == 0 || line.compare("..typ2=0") == 0
+				|| line.compare("..dauer=0") == 0 || line.compare("..dauer2=0") == 0)
+			{
+				continue;
+			}
+			if (line.compare(0, 6, ".name=") == 0)
+			{
+				name = line.substr(6);
+			}
+			cs2Lines.push_back(" " + line);
+		}
+		bool expected = false;
+		{
+			std::lock_guard<std::mutex> guard(ms2Mutex);
+			expected = (name.length() && (name.compare(ms2CurrentLoco) == 0));
+		}
+		ParseCs2File(cs2Lines);
+		if (expected)
+		{
+			RequestNextMs2Loco();
 		}
 	}
 
@@ -1593,7 +1819,18 @@ namespace Hardware { namespace Protocols
 			return;
 		}
 
-		const CanFileCrc calculatedCrc = CalcCrc(canFile->data, canFile->crcSize);
+		// The MS2 sends uncompressed text, its CRC covers only the data size
+		const bool isMs2Text = (canFile->data[0] == '[');
+		const CanFileCrc calculatedCrc = CalcCrc(canFile->data, isMs2Text ? canFile->dataSize : canFile->crcSize);
+		if (isMs2Text && (canFile->crc == calculatedCrc))
+		{
+			const unsigned char* end = static_cast<const unsigned char*>(std::memchr(canFile->data, 0, canFile->dataSize));
+			const size_t textSize = end ? static_cast<size_t>(end - canFile->data) : canFile->dataSize;
+			const string text(reinterpret_cast<char*>(canFile->data), textSize);
+			DeleteCanFile(canFile);
+			ParseMs2ConfigData(text);
+			return;
+		}
 		if (canFile->crc != calculatedCrc)
 		{
 			logger->Info(Languages::TextCrcMissmatch, Utils::Integer::IntegerToHex(canFile->crc), Utils::Integer::IntegerToHex(calculatedCrc));
@@ -1673,6 +1910,11 @@ namespace Hardware { namespace Protocols
 		const unsigned char majorVersion = buffer[9];
 		const unsigned char minorVersion = buffer[10];
 		logger->Debug(Languages::TextDeviceOnCanBus, DeviceTypeAsString(deviceType), hash, deviceId, majorVersion, minorVersion);
+		if ((deviceType >= CanDeviceMs2) && (deviceType <= CanDeviceMs2_4) && (majorVersion >= 3) && !ms2Detected)
+		{
+			logger->Debug("MS2 with software >= 3 found, loco list can be imported");
+			ms2Detected = true;
+		}
 	}
 
 	bool MaerklinCANCommon::ParseCs2FileKeyValue(const string& line, string& key, string& value)
