@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -48,7 +48,7 @@ namespace Server { namespace CS2
 			CS2Server(const CS2Server&) = delete;
 			CS2Server& operator=(const CS2Server&) = delete;
 
-			CS2Server(Manager& manager);
+			CS2Server(Manager& manager, const bool enableTcp, const bool enableUdp);
 			~CS2Server();
 
 			void Start() override;
@@ -65,18 +65,36 @@ namespace Server { namespace CS2
 
 			void Booster(const ControlType controlType, const BoosterState status) override;
 
-			void LocoBaseOrientation(const ControlType controlType,
-				const DataModel::LocoBase* loco,
-				const Orientation direction) override;
-
-			void LocoBaseFunction(const ControlType controlType,
-				const DataModel::LocoBase* loco,
-				const DataModel::LocoFunctionNr function,
-				const DataModel::LocoFunctionState on) override;
-
 			void LocoBaseSpeed(const ControlType controlType,
-				const DataModel::LocoBase* loco,
+				const ControlID controlID,
+				const LocoID locoID,
+				const LocoType locoType,
+				const Protocol protocol,
+				const Address address,
+				const Address serverAddress,
+				const std::string& name,
 				const Speed speed) override;
+
+			void LocoBaseOrientation(const ControlType controlType,
+				const ControlID controlID,
+				const LocoID locoID,
+				const LocoType locoType,
+				const Protocol protocol,
+				const Address address,
+				const Address serverAddress,
+				const std::string& name,
+				const Orientation orientation) override;
+
+			void LocoBaseFunctionState(const ControlType controlType,
+				const ControlID controlID,
+				const LocoID locoID,
+				const LocoType locoType,
+				const Protocol protocol,
+				const Address address,
+				const Address serverAddress,
+				const std::string& name,
+				const DataModel::LocoFunctionNr function,
+				const DataModel::LocoFunctionState state) override;
 
 			void AccessoryState(const ControlType controlType, const DataModel::Accessory* accessory) override;
 
@@ -87,6 +105,8 @@ namespace Server { namespace CS2
 		private:
 			Logger::Logger* logger;
 			Manager& manager;
+			const bool enableTcp;
+			const bool enableUdp;
 			std::vector<CS2Client*> clients;
 			unsigned int lastClientID;
 

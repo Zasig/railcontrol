@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -20,7 +20,9 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <atomic>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 #include "Utils/Network.h"
@@ -31,6 +33,7 @@ namespace Network
 	{
 		public:
 			TcpConnection() = delete;
+			TcpConnection(const TcpConnection&) = delete;
 			TcpConnection& operator=(const TcpConnection&) = delete;
 
 			inline TcpConnection(int socket,
@@ -48,11 +51,14 @@ namespace Network
 				}
 			}
 
-			inline TcpConnection(const TcpConnection& other)
+			// moving transfers the ownership of the socket,
+			// so that the socket is closed exactly once
+			inline TcpConnection(TcpConnection&& other)
 			:	connectionSocket(other.connectionSocket),
-				connected(other.connected),
+				connected(other.connected.exchange(false)),
 				address(other.address)
 			{
+				other.connectionSocket = 0;
 			}
 
 			inline ~TcpConnection()
@@ -61,6 +67,10 @@ namespace Network
 			}
 
 			void Terminate() const;
+
+			// Shuts down the receiving direction of the connection.
+			// A thread waiting in Receive() returns immediately, sending is still possible.
+			void ShutdownReceive() const;
 
 			int Send(const unsigned char* buffer, const size_t bufferLength, const int flags = 0) const;
 
@@ -97,7 +107,10 @@ namespace Network
 
 		private:
 			mutable int connectionSocket;
-			mutable volatile bool connected;
+			mutable std::atomic_bool connected;
+			// protects closing the socket against ShutdownReceive() from another thread,
+			// otherwise the socket number could already be reused by another socket
+			mutable std::mutex socketMutex;
 			struct sockaddr_storage address;
 	};
 }

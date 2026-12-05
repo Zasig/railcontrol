@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -30,7 +30,6 @@ along with RailControl; see the file LICENCE. If not see
 // Forward declarations
 namespace DataModel
 {
-	class LocoBase;
 	class AccessoryBase;
 }
 
@@ -77,7 +76,12 @@ namespace Server { namespace CS2
 			// Methods to send status updates to connected clients
 			void SendPowerOn();
 			void SendPowerOff();
-			void SendLocoInfo(const DataModel::LocoBase* loco);
+			void SendLocoSpeed(const Protocol protocol, const Address address, const Speed speed);
+			void SendLocoOrientation(const Protocol protocol, const Address address, const Orientation orientation);
+			void SendLocoFunctionState(const Protocol protocol,
+				const Address address,
+				const DataModel::LocoFunctionNr function,
+				const DataModel::LocoFunctionState state);
 			void SendAccessoryInfo(const DataModel::AccessoryBase* accessory);
 
 		protected:

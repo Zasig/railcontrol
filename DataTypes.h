@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -34,6 +34,7 @@ typedef ObjectID LocoID;
 typedef uint16_t Address;
 typedef uint16_t Speed;
 typedef uint32_t Length;
+typedef uint32_t MfxUid;
 
 // multiple unit
 typedef ObjectID MultipleUnitID;
@@ -188,7 +189,8 @@ enum AddressPort : uint8_t
 
 enum LocoType : uint8_t
 {
-	LocoTypeLoco = 0,
+	LocoTypeNone = 0,
+	LocoTypeLoco,
 	LocoTypeMultipleUnit
 };
 
@@ -197,7 +199,16 @@ enum ArgumentType : uint8_t
 	ArgumentTypeIpAddress = 1,
 	ArgumentTypeSerialPort = 2,
 	ArgumentTypeS88Modules = 3,
-	ArgumentTypeMainSecundary = 4
+	ArgumentTypeMainSecundary = 4, // not used anymore, but still reserved for old configurations
+	ArgumentTypeCS2MS2 = 5
+};
+
+enum ArgumentTypeCS2MS2 : uint8_t
+{
+	ArgumentTypeCS2MS2CS2MainDevice = 0,
+	ArgumentTypeCS2MS2CS2SecondaryDevice = 1,
+	ArgumentTypeCS2MS2MS2Device = 2,
+	ArgumentTypeCS2MS2NoDevice = 3
 };
 
 enum HardwareType : uint8_t
@@ -227,6 +238,12 @@ enum HardwareType : uint8_t
 	HardwareTypeLocoNetAdapter63120 = 22,
 	HardwareTypeLocoNetAdapter63820 = 23,
 	HardwareTypeSystemControl7 = 24
+};
+
+enum DccHardwareManufacturer : uint8_t
+{
+	DccHardwareManufacturerTrix = 131,
+	DccHardwareManufacturerESU = 151,
 };
 
 enum Automode : bool
@@ -283,6 +300,7 @@ enum ProgramMode : uint8_t
 };
 
 typedef uint16_t CvNumber;
+typedef uint8_t CvIndex;
 typedef uint8_t CvValue;
 
 enum Propulsion : uint8_t
@@ -322,7 +340,7 @@ enum TrainType : uint32_t
 	TrainTypeHistoric                  = 0x00001000,
 	TrainTypeExtra                     = 0x00002000,
 
- 	TrainTypePassengerWithCargo        = 0x00008000,
+	TrainTypePassengerWithCargo        = 0x00008000,
 
 	TrainTypePassenger                 = TrainTypeInternationalHighSpeed
 											| TrainTypeNationalHighSpeed
@@ -347,12 +365,12 @@ enum TrainType : uint32_t
 
 	TrainTypeCargoWithPassenger        = 0x00800000,
 
- 	TrainTypeCargo                     = TrainTypeCargoLongDistance
- 											| TrainTypeCargoLocal
- 											| TrainTypeCargoBlock
- 											| TrainTypeCargoTractor
- 											| TrainTypeCargoExpress
- 											| TrainTypeCargoWithPassenger,
+	TrainTypeCargo                     = TrainTypeCargoLongDistance
+											| TrainTypeCargoLocal
+											| TrainTypeCargoBlock
+											| TrainTypeCargoTractor
+											| TrainTypeCargoExpress
+											| TrainTypeCargoWithPassenger,
 
 	TrainTypeRescue                    = 0x01000000,
 	TrainTypeConstruction              = 0x02000000,

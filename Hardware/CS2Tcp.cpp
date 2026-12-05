@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -26,17 +26,27 @@ namespace Hardware
 	CS2Tcp::CS2Tcp(const HardwareParams* params)
 	:	MaerklinCAN(params,
 			"Maerklin Central Station 2 (CS2) TCP / " + params->GetName() + " at IP " + params->GetArg1(),
-			params->GetName()),
-	 	connection(Network::TcpClient::GetTcpClientConnection(HardwareInterface::logger, params->GetArg1(), CS2Port))
+			params->GetName(),
+			false),
+		connection(Network::TcpClient::GetTcpClientConnection(HardwareInterface::logger, params->GetArg1(), CS2Port))
 	{
+		// FIXME: 2026-11-18 arg2 (main/secondary device) is not used anymore / can be removed later
+		const_cast<HardwareParams*>(params)->SetArg2("");
+
 		HardwareInterface::logger->Info(Languages::TextStarting, GetFullName());
 
 		if (!connection.IsConnected())
 		{
 			HardwareInterface::logger->Error(Languages::TextUnableToCreateTcpSocket, params->GetArg1(), CS2Port);
 			SetCommunicationError();
+			return;
 		}
 		Init();
+	}
+
+	CS2Tcp::~CS2Tcp()
+	{
+		Stop();
 	}
 
 	void CS2Tcp::Send(const unsigned char* buffer)

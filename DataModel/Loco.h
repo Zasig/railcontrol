@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -20,13 +20,9 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
-#include <mutex>
 #include <string>
-#include <thread>
-#include <vector>
 
 #include "DataTypes.h"
-#include "DataModel/LocoFunctions.h"
 #include "DataModel/LocoBase.h"
 #include "DataModel/Relation.h"
 
@@ -41,12 +37,14 @@ namespace DataModel
 			Loco& operator=(const Loco&) = delete;
 
 			inline Loco(Manager* manager, const LocoID locoID)
-			:	LocoBase(manager, locoID)
+			:	LocoBase(manager, locoID),
+				mfxUid(0)
 			{
 			}
 
 			inline Loco(Manager* manager, const std::string& serialized)
-			:	LocoBase(manager, serialized)
+			:	LocoBase(manager, serialized),
+				mfxUid(0)
 			{
 				Loco::Deserialize(serialized);
 			}
@@ -64,6 +62,24 @@ namespace DataModel
 
 			void Deserialize(const std::string& serialized) override;
 
+			inline LocoType GetLocoType() const override
+			{
+				return LocoTypeLoco;
+			}
+
+			inline uint32_t GetMfxUid() const
+			{
+				return mfxUid;
+			}
+
+			inline void SetMfxUid(const uint32_t uid)
+			{
+				mfxUid = uid;
+			}
+
 			Loco& operator=(const Hardware::LocoCacheEntry& loco);
+
+		private:
+			uint32_t mfxUid;
 	};
 } // namespace DataModel

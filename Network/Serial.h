@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -68,11 +68,17 @@ namespace Network
 
 			inline bool IsConnected() const
 			{
+				std::lock_guard<std::mutex> Guard(fileHandleMutex);
 				return fileHandle != -1;
 			}
 
 			inline void ClearBuffers()
 			{
+				std::lock_guard<std::mutex> Guard(fileHandleMutex);
+				if (fileHandle == -1)
+				{
+					return;
+				}
 				tcflush(fileHandle, TCIOFLUSH);
 			}
 
@@ -86,15 +92,7 @@ namespace Network
 				return Send(&data, 1);
 			}
 
-			inline ssize_t Send(const unsigned char* data, const size_t size)
-			{
-				if (!IsConnected())
-				{
-					return 0;
-				}
-				std::lock_guard<std::mutex> Guard(fileHandleMutex);
-				return write(fileHandle, data, size);
-			}
+			ssize_t Send(const unsigned char* data, const size_t size);
 
 			bool Receive(std::string& data, const size_t maxData = 1024, const unsigned int timeoutS = 0, const unsigned int timeoutUS = 100000);
 			ssize_t Receive(unsigned char* data, const size_t maxData, const unsigned int timeoutS = 0, const unsigned int timeoutUS = 100000);
@@ -104,6 +102,7 @@ namespace Network
 		private:
 			void Init();
 			void Close();
+			bool WaitForClearToSend(const int sendFileHandle);
 
 			Logger::Logger* logger;
 			const std::string tty;

@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -34,5 +34,11 @@ namespace DataModel
 
 		protected:
 			static void ParseArguments(const std::string& serialized, std::map<std::string,std::string>& arguments);
+			static std::string SerializeBinaryData(const std::string& data);
+			static std::string DeserializeBinaryData(const std::string& data);
+
+		private:
+			static const char Base64Alphabet[];
+			static signed char DecodeBase64Value(const char character);
 	};
 } // namespace DataModel

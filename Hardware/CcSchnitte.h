@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -24,6 +24,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Hardware/Protocols/MaerklinCAN.h"
 #include "Logger/Logger.h"
 #include "Network/Serial.h"
+#include "Utils/Integer.h"
 
 namespace Hardware
 {
@@ -35,15 +36,22 @@ namespace Hardware
 			CcSchnitte& operator=(const CcSchnitte&) = delete;
 
 			CcSchnitte(const HardwareParams* params);
+			~CcSchnitte();
 
 			static void GetArgumentTypesAndHint(std::map<unsigned char,ArgumentType>& argumentTypes, std::string& hint)
 			{
 				argumentTypes[1] = ArgumentTypeSerialPort;
-				argumentTypes[2] = ArgumentTypeMainSecundary;
+				argumentTypes[2] = ArgumentTypeCS2MS2;
 				hint = Languages::GetText(Languages::TextHintCcSchnitte);
 			}
 
 		private:
+			static inline bool IsCS2MainEmulation(const std::string& arg)
+			{
+				const int value = Utils::Integer::StringToInteger(arg, 0);
+				return (value != ArgumentTypeCS2MS2CS2MainDevice);
+			}
+
 			Network::Serial serialLine;
 
 			void Send(const unsigned char* buffer) override;

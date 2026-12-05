@@ -15,12 +15,14 @@ jobs:
   make:
     name: "${{ matrix.os }} with make"
     runs-on: "${{ matrix.os }}"
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os:
           - ubuntu-latest
           - windows-latest
+          - macos-latest
     steps:
       - uses: actions/checkout@v6
         with:
@@ -29,22 +31,41 @@ jobs:
         uses: cygwin/cygwin-install-action@v6
         if: runner.os == 'Windows'
         with:
-          packages: gcc-core gcc-g++
+          packages: gcc-core gcc-g++ make libsqlite3-devel zlib-devel
       - name: Build
-        run: make -j$(nproc)
+        if: runner.os == 'Windows'
+        run: make -j"${NUMBER_OF_PROCESSORS:-2}"
         shell: bash
         env:
           CC: gcc
           CXX: g++
+      - name: Build
+        if: runner.os != 'Windows'
+        run: make -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+        shell: bash
+        env:
+          CC: gcc
+          CXX: g++
+      - name: Set up Python for tests
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          cache: 'pip'
+      - name: Install test dependencies
+        run: pip install -r requirements.txt
+      - name: Test
+        run: make test
 
   cmake:
     name: "${{ matrix.os }} with cmake"
     runs-on: "${{ matrix.os }}"
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os:
           - ubuntu-latest
+          - macos-latest
     steps:
       - uses: actions/checkout@v6
         with:
@@ -52,7 +73,16 @@ jobs:
       - name: Build
         run: |
           cmake -B build
-          cmake --build build -j$(nproc)
+          cmake --build build -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+      - name: Set up Python for tests
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          cache: 'pip'
+      - name: Install test dependencies
+        run: pip install -r requirements.txt
+      - name: Test
+        run: ctest --test-dir build --verbose
 
   # A dummy job that you can mark as a required check instead of each individual test
   test-suite:
@@ -64,6 +94,5 @@ jobs:
     if: always()
     steps:
       - name: Decide whether the needed jobs succeeded or failed
-        uses: re-actors/alls-green@release/v1
-        with:
-          jobs: ${{ toJSON(needs) }}
+        if: ${{ needs.make.result != 'success' || needs.cmake.result != 'success' }}
+        run: exit 1

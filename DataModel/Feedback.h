@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -34,6 +34,7 @@ class Manager;
 
 namespace DataModel
 {
+	class Route;
 	class Track;
 
 	enum FeedbackType : unsigned char
@@ -55,22 +56,24 @@ namespace DataModel
 			inline Feedback(Manager* manager,
 				const FeedbackID feedbackID)
 			:	LayoutItem(feedbackID),
-			 	controlID(ControlIdNone),
-			 	pin(FeedbackPinNone),
+				controlID(ControlIdNone),
+				pin(FeedbackPinNone),
 				device(FeedbackDeviceNone),
 				bus(FeedbackBusNone),
-			 	manager(manager),
-			 	feedbackType(FeedbackTypeDefault),
-			 	routeId(RouteNone),
-			 	inverted(false),
-			 	track(nullptr),
-				stateCounter(0)
+				manager(manager),
+				feedbackType(FeedbackTypeDefault),
+				routeId(RouteNone),
+				inverted(false),
+				track(nullptr),
+				stateCounter(0),
+				locoAddress(AddressNone)
 			{
 			}
 
 			inline Feedback(Manager* manager, const std::string& serialized)
 			:	manager(manager),
-				track(nullptr)
+				track(nullptr),
+				locoAddress(AddressNone)
 			{
 				Deserialize(serialized);
 			}
@@ -124,12 +127,19 @@ namespace DataModel
 				return inverted;
 			}
 
+			// locoAddress: address of a loco detected on this feedback (e.g. by RailCom), AddressNone if unknown.
 			void SetState(Logger::Logger* logger,
-				const FeedbackState state);
+				const FeedbackState state,
+				const Address locoAddress = AddressNone);
 
 			inline FeedbackState GetState() const
 			{
 				return static_cast<FeedbackState>(stateCounter > 0);
+			}
+
+			inline Address GetLocoAddress() const
+			{
+				return locoAddress;
 			}
 
 			inline bool CheckState(const FeedbackState state) const
@@ -220,7 +230,11 @@ namespace DataModel
 			Feedback& operator=(const Hardware::FeedbackCacheEntry& feedback);
 
 		private:
-			void UpdateTrackState(const FeedbackState state);
+			void UpdateTrackState(const FeedbackState state, const Address locoAddress = AddressNone);
+
+			static void ExecuteRouteStatic(DataModel::Route* route,
+				Logger::Logger* logger,
+				const DataModel::ObjectIdentifier objectIdentifier);
 
 			ControlID controlID;
 			FeedbackPin pin;
@@ -233,6 +247,7 @@ namespace DataModel
 			bool inverted;
 			Track* track;
 			unsigned char stateCounter;
+			Address locoAddress;
 			static const unsigned char MaxStateCounter = 10;
 			mutable std::mutex updateMutex;
 			std::string matchKey;

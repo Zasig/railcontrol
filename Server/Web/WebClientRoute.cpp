@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -32,6 +32,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagButtonPopupWide.h"
 #include "Server/Web/HtmlTagButtonSwapRelation.h"
 #include "Server/Web/HtmlTagInputCheckboxWithLabel.h"
+#include "Server/Web/HtmlTagInputDelay.h"
 #include "Server/Web/HtmlTagInputHidden.h"
 #include "Server/Web/HtmlTagInputIntegerWithLabel.h"
 #include "Server/Web/HtmlTagInputTextWithLabel.h"
@@ -572,7 +573,7 @@ namespace Server { namespace Web
 			row.AddChildTag(HtmlTag("td").AddContent(route.first));
 			const string& routeIdString = to_string(route.second->GetID());
 			routeArgument["route"] = routeIdString;
-			row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "routeedit_list_" + routeIdString, routeArgument)));
+			row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextEdit, "routeedit_" + routeIdString, routeArgument, "routelist")));
 			row.AddChildTag(HtmlTag("td").AddChildTag(HtmlTagButtonPopupWide(Languages::TextDelete, "routeaskdelete_" + routeIdString, routeArgument)));
 			if (route.second->IsInUse())
 			{
@@ -582,7 +583,7 @@ namespace Server { namespace Web
 		}
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(table));
 		content.AddChildTag(HtmlTagButtonCancel());
-		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "routeedit_0"));
+		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "routeedit_0", "routelist"));
 		client.ReplyHtmlWithHeader(content);
 	}
 
@@ -934,29 +935,7 @@ namespace Server { namespace Web
 
 			case ObjectTypePause:
 			{
-				map<unsigned int,string> time;
-				time[1u] = "0.1s";
-				time[2u] = "0.2s";
-				time[3u] = "0.3s";
-				time[4u] = "0.4s";
-				time[5u] = "0.5s";
-				time[6u] = "0.6s";
-				time[7u] = "0.7s";
-				time[8u] = "0.8s";
-				time[9u] = "0.9s";
-				time[10u] = "1s";
-				time[15u] = "1.5s";
-				time[20u] = "2s";
-				time[25u] = "2.5s";
-				time[30u] = "3s";
-				time[40u] = "4s";
-				time[50u] = "5s";
-				time[60u] = "6s";
-				time[70u] = "7s";
-				time[80u] = "8s";
-				time[90u] = "9s";
-				time[100u] = "10s";
-				content.AddChildTag(HtmlTagSelect(name + "_state", time, static_cast<unsigned int>(state)).AddClass("select_relation_state"));
+				content.AddChildTag(HtmlTagInputDelay(name + "_state", static_cast<unsigned int>(state), 1, 600).AddClass("select_relation_state"));
 				return content;
 			}
 
@@ -1067,37 +1046,13 @@ namespace Server { namespace Web
 		map<string,FeedbackID> feedbacks = manager.FeedbacksOfTrack(trackID);
 		map<string,FeedbackID> feedbacksWithNone = feedbacks;
 		feedbacksWithNone["-"] = FeedbackNone;
-		map<string,Delay> delayOptions;
-		delayOptions["0.0s"] = 0;
-		delayOptions["0.1s"] = 1;
-		delayOptions["0.2s"] = 2;
-		delayOptions["0.3s"] = 3;
-		delayOptions["0.4s"] = 4;
-		delayOptions["0.5s"] = 5;
-		delayOptions["0.6s"] = 6;
-		delayOptions["0.7s"] = 7;
-		delayOptions["0.8s"] = 8;
-		delayOptions["0.9s"] = 9;
-		delayOptions["1.0s"] = 10;
-		delayOptions["1.5s"] = 15;
-		delayOptions["2.0s"] = 20;
-		delayOptions["2.5s"] = 25;
-		delayOptions["3.0s"] = 30;
-		delayOptions["3.5s"] = 35;
-		delayOptions["4.0s"] = 40;
-		delayOptions["4.5s"] = 45;
-		delayOptions["5.0s"] = 50;
-		delayOptions["6.0s"] = 60;
-		delayOptions["7.0s"] = 70;
-		delayOptions["8.0s"] = 80;
-		delayOptions["9.0s"] = 90;
 
 		tag.AddChildTag(HtmlTagSelectWithLabel("feedbackreduced", Languages::TextReducedSpeedAt, feedbacksWithNone, feedbackIdReduced).AddClass("select_feedback"));
-		tag.AddChildTag(HtmlTagSelect("reduceddelay", delayOptions, reducedDelay).AddClass("select_delay"));
+		tag.AddChildTag(HtmlTagInputDelay("reduceddelay", reducedDelay, 0, 600));
 		tag.AddChildTag(HtmlTagSelectWithLabel("feedbackcreep", Languages::TextCreepAt, feedbacksWithNone, feedbackIdCreep).AddClass("select_feedback"));
-		tag.AddChildTag(HtmlTagSelect("creepdelay", delayOptions, creepDelay).AddClass("select_delay"));
+		tag.AddChildTag(HtmlTagInputDelay("creepdelay", creepDelay, 0, 600));
 		tag.AddChildTag(HtmlTagSelectWithLabel("feedbackstop", Languages::TextStopAt, feedbacks, feedbackIdStop).AddClass("select_feedback"));
-		tag.AddChildTag(HtmlTagSelect("stopdelay", delayOptions, stopDelay).AddClass("select_delay"));
+		tag.AddChildTag(HtmlTagInputDelay("stopdelay", stopDelay, 0, 600));
 		tag.AddChildTag(HtmlTagSelectWithLabel("feedbackover", Languages::TextOverrunAt, feedbacksWithNone, feedbackIdOver).AddClass("select_feedback"));
 		return tag;
 	}

@@ -347,7 +347,7 @@ function onClickAddresses(signal)
 	requestUpdateItem('addresses', url);
 }
 
-function onClickProgramRead(cv)
+function onClickProgramRead()
 {
 	var controlElement = document.getElementById('s_controlraw');
 	if (!controlElement)
@@ -390,8 +390,30 @@ function onClickProgramRead(cv)
 		return false;
 	}
 	valueElement.value = '-';
+	update_valueraw();
 
 	var url = '?cmd=programread&control=' + control + '&mode=' + mode + '&address=' + address + '&cv=' + cv;
+	fireRequestAndForget(url);
+	return false;
+}
+
+function onClickProgramReadMfx()
+{
+	var controlElement = document.getElementById('s_controlmfx');
+	if (!controlElement)
+	{
+		return false;
+	}
+	var control = controlElement.value;
+
+	var addressElement = document.getElementById('addressmfxraw');
+	if (!addressElement)
+	{
+		return false;
+	}
+	var address = addressElement.value;
+
+	var url = '?cmd=programreadmfx&control=' + control + '&addressmfx=' + address;
 	fireRequestAndForget(url);
 	return false;
 }
@@ -666,6 +688,83 @@ function checkIntegerValue(name, min, max)
 	execFunctionByName('update_' + name);
 }
 
+function isValidIp(value)
+{
+	var parts = value.split('.');
+	if (parts.length != 4)
+	{
+		return false;
+	}
+	for (var i = 0; i < 4; ++i)
+	{
+		var part = parts[i];
+		if ((part.length == 0) || (part.length > 3) || !/^[0-9]+$/.test(part))
+		{
+			return false;
+		}
+		if ((part.length > 1) && (part[0] == '0'))
+		{
+			return false;
+		}
+		if (parseInt(part, 10) > 255)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+function isIpInputValid(input)
+{
+	// values already stored in the database are accepted as long as they are not changed
+	if (input.value == input.defaultValue)
+	{
+		return true;
+	}
+	return isValidIp(input.value);
+}
+
+function checkIpValue(name)
+{
+	var input = document.getElementById(name);
+	if (!input)
+	{
+		return;
+	}
+
+	var filtered = input.value.replace(/[^0-9.]/g, '');
+	if (filtered != input.value)
+	{
+		input.value = filtered;
+	}
+
+	if (isIpInputValid(input))
+	{
+		input.classList.remove('ip_invalid');
+	}
+	else
+	{
+		input.classList.add('ip_invalid');
+	}
+}
+
+function checkIpInputsOfForm(form)
+{
+	var inputs = form.getElementsByClassName('ip');
+	for (var i = 0; i < inputs.length; ++i)
+	{
+		var input = inputs[i];
+		if (isIpInputValid(input))
+		{
+			continue;
+		}
+		input.classList.add('ip_invalid');
+		input.focus();
+		return false;
+	}
+	return true;
+}
+
 function incrementIntegerValue(name, max)
 {
 	var input = document.getElementById(name);
@@ -700,6 +799,110 @@ function decrementIntegerValue(name, min)
 	execFunctionByName('update_' + name);
 }
 
+function updateDelayValue(name, value)
+{
+	var input = document.getElementById(name + '_value');
+	var display = document.getElementById(name);
+	if (!input || !display)
+	{
+		return;
+	}
+
+	input.value = value;
+	display.value = (value / 10).toFixed(1);
+
+	execFunctionByName('update_' + name);
+}
+
+function checkDelayValue(name, min, max)
+{
+	if (min > max)
+	{
+		return;
+	}
+	var display = document.getElementById(name);
+	if (!display)
+	{
+		return;
+	}
+
+	var value = Math.round(parseFloat(display.value) * 10);
+	if (isNaN(value) || value < min)
+	{
+		value = min;
+	}
+	else if (value > max)
+	{
+		value = max;
+	}
+
+	updateDelayValue(name, value);
+}
+
+function incrementDelayValue(name, max)
+{
+	var input = document.getElementById(name + '_value');
+	if (!input)
+	{
+		return;
+	}
+	var value = parseInt(input.value) + 1;
+	if (value > max)
+	{
+		return;
+	}
+
+	updateDelayValue(name, value);
+}
+
+function decrementDelayValue(name, min)
+{
+	var input = document.getElementById(name + '_value');
+	if (!input)
+	{
+		return;
+	}
+	var value = parseInt(input.value) - 1;
+	if (value < min)
+	{
+		return;
+	}
+
+	updateDelayValue(name, value);
+}
+
+function updateProgramHex(name)
+{
+	var raw = document.getElementById(name + 'raw');
+	var hex = document.getElementById(name + 'hex');
+	if (!raw || !hex)
+	{
+		return;
+	}
+	var value = Number(raw.value);
+	hex.value = raw.value !== '' && Number.isInteger(value) && value >= 0 ? '0x' + value.toString(16).toUpperCase().padStart(2, '0') : '';
+}
+
+function update_addressraw()
+{
+	updateProgramHex('address');
+}
+
+function update_addressmfxraw()
+{
+	updateProgramHex('addressmfx');
+}
+
+function update_cvraw()
+{
+	updateProgramHex('cv');
+}
+
+function update_indexraw()
+{
+	updateProgramHex('index');
+}
+
 function update_valueraw()
 {
 	var element = document.getElementById('valueraw');
@@ -707,6 +910,7 @@ function update_valueraw()
 	{
 		return;
 	}
+	updateProgramHex('value');
 	for (var bit = 0; bit < 8; ++bit)
 	{
 		updateCvBit(bit, (element.value >> bit) & 0x01);
@@ -742,6 +946,7 @@ function updateCvValue()
 		return;
 	}
 	element.value = value;
+	update_valueraw();
 }
 
 function setToggleButton(elementName, on)
@@ -1181,16 +1386,32 @@ function updateTitle()
 	updateItem("title", locoName.innerHTML + " - RailControl");
 }
 
-function updateText(textID)
+function updateText(argumentMap)
 {
+	var layer = argumentMap.get('layer');
+	var layerSelected = document.getElementById('s_layer').value;
+	if (layer != layerSelected)
+	{
+		return;
+	}
+
+	var textID = argumentMap.get('text');
 	elementName = 'tx_' + textID;
 	var url = '/?cmd=textget';
 	url += '&text=' + textID;
 	requestUpdateLayoutItem(elementName, url);
 }
 
-function updateTrack(trackID)
+function updateTrack(argumentMap)
 {
+	var layer = argumentMap.get('layer');
+	var layerSelected = document.getElementById('s_layer').value;
+	if (layer != layerSelected)
+	{
+		return;
+	}
+
+	var trackID = argumentMap.get('track');
 	elementName = 't_' + trackID;
 	var url = '/?cmd=trackget';
 	url += '&track=' + trackID;
@@ -1320,13 +1541,41 @@ function updateTrackState(argumentMap)
 		}
 	}
 
-	var locoElement = document.getElementById(elementName + '_text_loconame');
-	if (locoElement)
+	if (argumentMap.has('loconame'))
 	{
-		var orientationArrow = orientation ? '&rarr; ' : '&larr; ';
-		var locoName = argumentMap.has('loconame') ? argumentMap.get('loconame') : '';
-		locoElement.innerHTML = orientationArrow + locoName;
+		let locoElement = document.getElementById(elementName + '_text_loconame');
+		if (locoElement)
+		{
+			let orientationArrow = orientation ? '&rarr; ' : '&larr; ';
+			let locoName = argumentMap.get('loconame');
+			locoElement.innerHTML = orientationArrow + locoName;
+		}
 	}
+
+	if (argumentMap.has('tooltip'))
+	{
+		let toolTip = document.getElementById(elementName + '_tooltip');
+		if (toolTip)
+		{
+			toolTip.innerHTML = argumentMap.get('tooltip');
+		}
+	}
+}
+
+function updateAccessory(argumentMap)
+{
+	var layer = argumentMap.get('layer');
+	var layerSelected = document.getElementById('s_layer').value;
+	if (layer != layerSelected)
+	{
+		return;
+	}
+
+	var accessoryID = argumentMap.get('accessory');
+	elementName = 'a_' + accessoryID;
+	var url = '/?cmd=accessoryget';
+	url += '&accessory=' + accessoryID;
+	requestUpdateLayoutItem(elementName, url);
 }
 
 function updateSwitchState(argumentMap)
@@ -1371,6 +1620,22 @@ function updateSwitchStateDiv(element, state)
 			element.classList.add('switch_third');
 			break;
 	}
+}
+
+function updateSwitch(argumentMap)
+{
+	var layer = argumentMap.get('layer');
+	var layerSelected = document.getElementById('s_layer').value;
+	if (layer != layerSelected)
+	{
+		return;
+	}
+
+	var switchID = argumentMap.get('switch');
+	elementName = 'sw_' + switchID;
+	var url = '/?cmd=switchget';
+	url += '&switch=' + switchID;
+	requestUpdateLayoutItem(elementName, url);
 }
 
 function updateSignalState(argumentMap)
@@ -1517,8 +1782,16 @@ function updateSignalStateDiv(element, state)
 	}
 }
 
-function updateSignal(signalID)
+function updateSignal(argumentMap)
 {
+	var layer = argumentMap.get('layer');
+	var layerSelected = document.getElementById('s_layer').value;
+	if (layer != layerSelected)
+	{
+		return;
+	}
+
+	var signalID = argumentMap.get('signal');
 	elementName = 'si_' + signalID;
 	var url = '/?cmd=signalget';
 	url += '&signal=' + signalID;
@@ -1547,12 +1820,38 @@ function updateCounterState(argumentMap)
 	element.innerHTML = count;
 }
 
-function updateCounter(counterID)
+function updateCounter(argumentMap)
 {
+	var layer = argumentMap.get('layer');
+	var layerSelected = document.getElementById('s_layer').value;
+	if (layer != layerSelected)
+	{
+		return;
+	}
+
+	var counterID = argumentMap.get('counter');
 	elementName = 'c_' + counterID;
 	var url = '/?cmd=counterget';
 	url += '&counter=' + counterID;
 	requestUpdateLayoutItem(elementName, url);
+}
+
+function updateFeedback(argumentMap)
+{
+	var layer = argumentMap.get('layer');
+	var layerSelected = document.getElementById('s_layer').value;
+	if (layer != layerSelected)
+	{
+		return;
+	}
+
+	var feedbackID = argumentMap.get('feedback');
+	elementName = 'f_' + feedbackID;
+	var url = '/?cmd=feedbackget';
+	url += '&feedback=' + feedbackID;
+	url += '&layer=' + layerSelected;
+	requestUpdateLayoutItem(elementName, url);
+	loadLayerSelector();
 }
 
 function dataUpdate(event)
@@ -1577,6 +1876,11 @@ function dataUpdate(event)
 	{
 		var state = argumentMap.get('status');
 		addInfoBox('w', state);
+	}
+	else if (command == 'error')
+	{
+		var state = argumentMap.get('status');
+		addInfoBox('e', state);
 	}
 	else if (command == 'booster')
 	{
@@ -1627,20 +1931,12 @@ function dataUpdate(event)
 	}
 	else if (command == 'accessorysettings')
 	{
-		var accessoryID = argumentMap.get('accessory');
-		elementName = 'a_' + accessoryID;
-		var url = '/?cmd=accessoryget';
-		url += '&accessory=' + accessoryID;
-		requestUpdateLayoutItem(elementName, url);
+		updateAccessory(argumentMap);
 	}
 	else if (command == 'accessorydelete')
 	{
 		elementName = 'a_' + argumentMap.get('accessory');
-		var element = document.getElementById(elementName);
-		if (element)
-		{
-			element.parentNode.removeChild(element);
-		}
+		deleteElement(elementName);
 	}
 	else if (command == 'switch')
 	{
@@ -1648,11 +1944,7 @@ function dataUpdate(event)
 	}
 	else if (command == 'switchsettings')
 	{
-		var switchID = argumentMap.get('switch');
-		elementName = 'sw_' + switchID;
-		var url = '/?cmd=switchget';
-		url += '&switch=' + switchID;
-		requestUpdateLayoutItem(elementName, url);
+		updateSwitch(argumentMap);
 	}
 	else if (command == 'switchdelete')
 	{
@@ -1667,7 +1959,7 @@ function dataUpdate(event)
 	}
 	else if (command == 'signalsettings')
 	{
-		updateSignal(argumentMap.get('signal'));
+		updateSignal(argumentMap);
 	}
 	else if (command == 'signaldelete')
 	{
@@ -1692,7 +1984,7 @@ function dataUpdate(event)
 	}
 	else if (command == 'textsettings')
 	{
-		updateText(argumentMap.get('text'));
+		updateText(argumentMap);
 	}
 	else if (command == 'textdelete')
 	{
@@ -1702,7 +1994,7 @@ function dataUpdate(event)
 	}
 	else if (command == 'countersettings')
 	{
-		updateCounter(argumentMap.get('counter'));
+		updateCounter(argumentMap);
 	}
 	else if (command == 'counterdelete')
 	{
@@ -1720,7 +2012,7 @@ function dataUpdate(event)
 	}
 	else if (command == 'tracksettings')
 	{
-		updateTrack(argumentMap.get('track'));
+		updateTrack(argumentMap);
 	}
 	else if (command == 'trackdelete')
 	{
@@ -1750,14 +2042,7 @@ function dataUpdate(event)
 	}
 	else if (command == 'feedbacksettings')
 	{
-		var feedbackID = argumentMap.get('feedback');
-		var layerID = document.getElementById('s_layer').value;
-		elementName = 'f_' + feedbackID;
-		var url = '/?cmd=feedbackget';
-		url += '&feedback=' + feedbackID;
-		url += '&layer=' + layerID;
-		requestUpdateLayoutItem(elementName, url);
-		loadLayerSelector();
+		updateFeedback(argumentMap);
 	}
 	else if (command == 'feedbackdelete')
 	{
@@ -1778,18 +2063,58 @@ function dataUpdate(event)
 	{
 		loadLayerSelector();
 	}
-	else if (command == 'dcccvvalue')
+	else if (command == 'decoderdatamfx')
 	{
-		var cv = argumentMap.get('cv');
-		var cvElementName = 'cvraw';
-		var cvElement = document.getElementById(cvElementName);
+		var addressElement = document.getElementById('addressmfxraw');
+		if ((!addressElement)
+			|| (parseInt(addressElement.value, 10) != parseInt(argumentMap.get('address'), 10)))
+		{
+			return;
+		}
+
+		var manufacturerElement = document.getElementById('manufacturermfx');
+		if ((manufacturerElement) && (argumentMap.has('manufacturer')))
+		{
+			manufacturerElement.value = decodeURIComponent(argumentMap.get('manufacturer'));
+		}
+
+		var productElement = document.getElementById('productmfx');
+		if ((productElement) && (argumentMap.has('product')))
+		{
+			productElement.value = parseInt(argumentMap.get('product'), 10);
+		}
+
+		var nameElement = document.getElementById('namemfx');
+		if ((nameElement) && (argumentMap.has('name')))
+		{
+			nameElement.value = decodeURIComponent(argumentMap.get('name'));
+		}
+	}
+	else if (command == 'cvvalue')
+	{
+		let cv = argumentMap.get('cv');
+		let index = cv >> 10;
+		cv &= 0x3FF;
+
+		let cvElementName = 'cvraw';
+		let cvElement = document.getElementById(cvElementName);
 		if (cvElement)
 		{
 			cvElement.value = cv;
+			updateProgramHex('cv');
 		}
-		var value = argumentMap.get('value');
-		var valueElementName = 'valueraw';
-		var valueElement = document.getElementById(valueElementName);
+
+		let indexElementName = 'indexraw';
+		let indexElement = document.getElementById(indexElementName);
+		if (indexElement)
+		{
+			indexElement.value = index;
+			updateProgramHex('index');
+		}
+
+		let value = argumentMap.get('value');
+		let valueElementName = 'valueraw';
+		let valueElement = document.getElementById(valueElementName);
 		if (valueElement)
 		{
 			valueElement.value = value;
@@ -1805,8 +2130,18 @@ function dataUpdateError()
 	checkAvailability();
 }
 
-function loadPopup(url)
+function addUrlParameter(url, name, value)
 {
+	return url + (url.indexOf('?') == -1 ? '?' : '&') + name + '=' + encodeURIComponent(value);
+}
+
+function loadPopup(url, prevCmd)
+{
+	if (prevCmd != undefined && prevCmd != '')
+	{
+		url = addUrlParameter(url, 'prevcmd', prevCmd);
+	}
+
 	url += '&posx=' + window.layoutPosX;
 	url += '&posy=' + window.layoutPosY;
 	url += '&posz=' + document.getElementById('s_layer').value;
@@ -1818,6 +2153,18 @@ function loadPopup(url)
 		}
 		var popup = document.getElementById('popup');
 		popup.innerHTML = xmlHttp.responseText;
+		if (prevCmd != undefined && prevCmd != '')
+		{
+			var form = document.getElementById('editform');
+			if (form)
+			{
+				var input = document.createElement('input');
+				input.type = 'hidden';
+				input.name = 'prevcmd';
+				input.value = prevCmd;
+				form.appendChild(input);
+			}
+		}
 		popup.style.display = 'block';
 	}
 	xmlHttp.open('GET', url, true);
@@ -2208,6 +2555,37 @@ function hidePopup()
 	popup.style.display = 'none';
 }
 
+function cancelEditForm()
+{
+	var form = document.getElementById('editform');
+	if (!form)
+	{
+		hidePopup();
+		return;
+	}
+	var prevCmd = '';
+	var i = 0;
+	while (true)
+	{
+		var formElement = form[i];
+		if (formElement == undefined)
+		{
+			break;
+		}
+		if (formElement.name == 'prevcmd')
+		{
+			prevCmd = formElement.value;
+		}
+		++i;
+	}
+	if (prevCmd != '')
+	{
+		loadPopup('/?cmd=' + prevCmd);
+		return;
+	}
+	hidePopup();
+}
+
 var infoID = 0;
 
 function addInfoBox(type, info)
@@ -2230,6 +2608,10 @@ function addInfoBox(type, info)
 		case 'w': // warning
 			hidePopup();
 			className = 'infoboxwarning';
+			setTimeout(function()
+			{
+				deleteElement(id);
+			}, 10000);
 			break;
 
 		case 'e': // error
@@ -2247,8 +2629,15 @@ function addInfoBox(type, info)
 
 function submitEditForm()
 {
-	var url = '/?';
+	var body = '';
 	var form = document.getElementById('editform');
+	if (!checkIpInputsOfForm(form))
+	{
+		return false;
+	}
+	var hasFileInput = false;
+	var parameterCount = 0;
+	var prevCmd = '';
 	var i = 0;
 	while (true)
 	{
@@ -2257,25 +2646,34 @@ function submitEditForm()
 		{
 			break;
 		}
+		if (formElement.type == 'file')
+		{
+			hasFileInput = true;
+		}
 		if (formElement.name.substr(0, 5) == "skip_")
 		{
 			++i;
 			continue;
 		}
-		if (i > 0)
+		if (formElement.name == 'prevcmd')
 		{
-			url += '&';
+			prevCmd = formElement.value;
 		}
-		url += formElement.name;
-		url += '=';
+		if (parameterCount > 0)
+		{
+			body += '&';
+		}
+		body += encodeURIComponent(formElement.name);
+		body += '=';
 		if (formElement.type == 'checkbox')
 		{
-			url += formElement.checked;
+			body += encodeURIComponent(formElement.checked);
 		}
 		else
 		{
-			url += encodeURIComponent(formElement.value);
+			body += encodeURIComponent(formElement.value);
 		}
+		++parameterCount;
 		++i;
 	}
 	var xmlHttp = new XMLHttpRequest();
@@ -2286,23 +2684,48 @@ function submitEditForm()
 		}
 		var response = xmlHttp.responseText;
 		addInfoBox(response[21], response.substring(22, response.length - 7));
+		if (response[21] == 'i' && prevCmd != '')
+		{
+			loadPopup('/?cmd=' + prevCmd);
+		}
+		else if (response[21] == 'i')
+		{
+			hidePopup();
+		}
 	}
-	xmlHttp.open('GET', url, true);
-	xmlHttp.send(null);
+	xmlHttp.open('POST', '/', true);
+	if (hasFileInput)
+	{
+		xmlHttp.send(new FormData(form));
+	}
+	else
+	{
+		xmlHttp.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+		xmlHttp.send(body);
+	}
 	return false;
 }
 
 var updateSliderAllowed = true;
+var locoSpeedPending = null;
 
 function locoSpeedSliderOnInput(locoId)
 {
+	locoSpeedPending = locoId;
 	if (!updateSliderAllowed)
 	{
 		return false;
 	}
+
 	setTimeout(function()
 	{
 		updateSliderAllowed = true;
+		if (locoSpeedPending !== null)
+		{
+			var pending = locoSpeedPending;
+			locoSpeedPending = null;
+			locoSpeedSliderOnInput(pending);
+		}
 	}, 200);
 	locoSpeedSliderOnChange(locoId);
 	updateSliderAllowed = false;
@@ -2316,6 +2739,8 @@ function locoSpeedSliderOnChange(locoId)
 	{
 		return false;
 	}
+
+	locoSpeedPending = null;
 	var url = '/?cmd=locospeed&loco=';
 	url += locoId;
 	url += '&speed=';

@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -20,11 +20,13 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <iomanip>
+#include <utility>
 #include <vector>
 
 #include "Config.h"
@@ -36,6 +38,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/ObjectIdentifier.h"
 #include "Hardware/HardwareParams.h"
 #include "Hardware/LocoCache.h"
+#include "Hardware/Protocols/DecoderDataMfx.h"
 #include "Logger/Logger.h"
 #include "Storage/StorageHandler.h"
 
@@ -99,13 +102,21 @@ class Manager
 
 		// loco
 		std::string GetLocoList() const;
+		size_t NumberOfLocos() const;
 
-		DataModel::Loco* GetLoco(const LocoID locoID) const;
+		const DataModel::LocoConfig GetLoco(const LocoID locoID) const;
 
-		// Get loco by protocol and address (without controlID)
-		DataModel::Loco* GetLoco(const Protocol protocol, const Address address) const;
+		const DataModel::LocoConfig GetLocoByName(const std::string& name) const;
 
-		DataModel::LocoConfig GetLocoOfConfigByMatchKey(const ControlID controlId, const std::string& matchKey) const;
+		DataModel::LocoConfig GetLocoByMfxUid(const uint32_t mfxUid) const;
+
+		DataModel::ObjectIdentifier GetLocoByDccAddress(const Address address) const;
+
+		Address GetFreeMfxSid();
+
+		std::string GetLocoImage(const LocoID locoID) const;
+
+		const DataModel::LocoConfig GetLocoOfConfigByMatchKey(const ControlID controlId, const std::string& matchKey) const;
 
 		DataModel::Loco* GetLocoByMatchKey(const ControlID controlId, const std::string& matchKey) const;
 
@@ -116,11 +127,9 @@ class Manager
 		const std::map<std::string,DataModel::LocoConfig> GetUnmatchedLocosOfControl(const ControlID controlId,
 			const std::string& matchKey) const;
 
-		const std::map<std::string,LocoID> LocoBaseListFree() const;
-
-		const std::map<std::string,DataModel::LocoConfig> LocoConfigByName() const;
-
 		const std::map<std::string,LocoID> LocoIdsByName() const;
+
+		const std::vector<std::pair<MfxUid,Address>> LocoMfxUidsSids(const ControlID controlID) const;
 
 		inline void LocoSave(const DataModel::Loco* loco) const
 		{
@@ -132,23 +141,7 @@ class Manager
 			storage->Save(*loco);
 		}
 
-		bool LocoSave(LocoID locoID,
-			const std::string& name,
-			const ControlID controlID,
-			const std::string& matchKey,
-			const Protocol protocol,
-			const Address address,
-			const Address serverAddress,
-			const Length length,
-			const bool pushpull,
-			const Speed maxSpeed,
-			const Speed travelSpeed,
-			const Speed reducedSpeed,
-			const Speed creepingSpeed,
-			const Propulsion propulsion,
-			const TrainType type,
-			const std::vector<DataModel::LocoFunctionEntry>& locoFunctions,
-			std::string& result);
+		bool LocoSave(const DataModel::LocoConfig& locoConfig, std::string& result);
 
 		bool LocoDelete(const LocoID locoID,
 			std::string& result);
@@ -161,109 +154,63 @@ class Manager
 
 		bool LocoProtocolAddress(const LocoID locoID, ControlID& controlID, Protocol& protocol, Address& address) const;
 
-		inline void LocoSpeed(const ControlType controlType,
+		void LocoSpeed(const ControlType controlType,
 			const ControlID controlID,
 			const Protocol protocol,
 			const Address address,
-			const Speed speed)
-		{
-			// nullptr check of loco is done within submethod
-			LocoBaseSpeed(controlType, GetLoco(controlID, protocol, address), speed);
-		}
+			const Speed speed);
 
-		// LocoSpeed without controlID - finds loco by protocol and address only
-		inline void LocoSpeed(const ControlType controlType,
+		// LocoSpeed without controlID - finds loco by protocol and address only (used by CS2 master)
+		void LocoSpeed(const ControlType controlType,
 			const Protocol protocol,
 			const Address address,
-			const Speed speed)
-		{
-			// nullptr check of loco is done within submethod
-			LocoBaseSpeed(controlType, GetLoco(protocol, address), speed);
-		}
-
-		inline bool LocoBaseSpeed(const ControlType controlType,
-			const DataModel::ObjectIdentifier& locoBaseIdentifier,
-			const Speed speed)
-		{
-			// nullptr check of loco is done within submethod
-			return LocoBaseSpeed(controlType, GetLocoBase(locoBaseIdentifier), speed);
-		}
+			const Speed speed);
 
 		bool LocoBaseSpeed(const ControlType controlType,
-			DataModel::LocoBase* loco,
+			const DataModel::ObjectIdentifier& locoBaseIdentifier,
 			const Speed speed);
 
 		Speed LocoSpeed(const LocoID locoID) const;
 
-		inline void LocoOrientation(const ControlType controlType,
+		void LocoOrientation(const ControlType controlType,
 			const ControlID controlID,
 			const Protocol protocol,
 			const Address address,
-			const Orientation orientation)
-		{
-			// nullptr check of loco is done within submethod
-			LocoBaseOrientation(controlType, GetLoco(controlID, protocol, address), orientation);
-		}
+			const Orientation orientation);
 
-		// LocoOrientation without controlID - finds loco by protocol and address only
-		inline void LocoOrientation(const ControlType controlType,
+		// LocoOrientation without controlID - finds loco by protocol and address only (used by CS2 master)
+		void LocoOrientation(const ControlType controlType,
 			const Protocol protocol,
 			const Address address,
-			const Orientation orientation)
-		{
-			// nullptr check of loco is done within submethod
-			LocoBaseOrientation(controlType, GetLoco(protocol, address), orientation);
-		}
+			const Orientation orientation);
 
-		inline void LocoBaseOrientation(const ControlType controlType,
+		bool LocoBaseOrientation(const ControlType controlType,
 			const DataModel::ObjectIdentifier& locoBaseIdentifier,
-			const Orientation orientation)
-		{
-			// nullptr check of loco is done within submethod
-			LocoBaseOrientation(controlType, GetLocoBase(locoBaseIdentifier), orientation);
-		}
-
-
-		void LocoBaseOrientation(const ControlType controlType,
-			DataModel::LocoBase* loco,
-			Orientation orientation);
+			const Orientation orientation);
 
 		void LocoFunctionState(const ControlType controlType,
 			const ControlID controlID,
 			const Protocol protocol,
 			const Address address,
 			const DataModel::LocoFunctionNr function,
-			const DataModel::LocoFunctionState on)
-		{
-			// nullptr check of loco is done within submethod
-			LocoBaseFunctionState(controlType, GetLoco(controlID, protocol, address), function, on);
-		}
+			const DataModel::LocoFunctionState state);
 
-		// LocoFunctionState without controlID - finds loco by protocol and address only
+		// LocoFunctionState without controlID - finds loco by protocol and address only (used by CS2 master)
 		void LocoFunctionState(const ControlType controlType,
 			const Protocol protocol,
 			const Address address,
 			const DataModel::LocoFunctionNr function,
-			const DataModel::LocoFunctionState on)
-		{
-			// nullptr check of loco is done within submethod
-			LocoBaseFunctionState(controlType, GetLoco(protocol, address), function, on);
-		}
+			const DataModel::LocoFunctionState state);
 
-		void LocoBaseFunctionState(const ControlType controlType,
+		bool LocoBaseFunctionState(const ControlType controlType,
 			const DataModel::ObjectIdentifier& locoBaseIdentifier,
-			const DataModel::LocoFunctionNr function,
-			const DataModel::LocoFunctionState on);
-
-		void LocoBaseFunctionState(const ControlType controlType,
-			DataModel::LocoBase* loco,
-			const DataModel::LocoFunctionNr function,
-			const DataModel::LocoFunctionState on);
+			const DataModel::LocoFunctionIcon icon,
+			const DataModel::LocoFunctionState state);
 
 		// multiple unit
-		DataModel::MultipleUnit* GetMultipleUnit(const MultipleUnitID multipleUnitId) const;
+		const DataModel::LocoConfig GetMultipleUnit(const MultipleUnitID multipleUnitId) const;
 
-		DataModel::LocoConfig GetMultipleUnitOfConfigByMatchKey(const ControlID controlId,
+		const DataModel::LocoConfig GetMultipleUnitOfConfigByMatchKey(const ControlID controlId,
 			const std::string& matchKey) const;
 
 		const std::map<std::string,DataModel::LocoConfig> MultipleUnitConfigByName() const;
@@ -307,16 +254,21 @@ class Manager
 		bool MultipleUnitRelease(const MultipleUnitID multipleUnitID);
 
 		// locobase
-		inline DataModel::LocoBase* GetLocoBase(const DataModel::ObjectIdentifier& locoBaseIdentifier) const
-		{
-			return locoBaseIdentifier.GetObjectType() == ObjectTypeLoco
-				? static_cast<DataModel::LocoBase*>(GetLoco(locoBaseIdentifier.GetObjectID()))
-				: static_cast<DataModel::LocoBase*>(GetMultipleUnit(locoBaseIdentifier.GetObjectID()));
-		}
+		const std::map<std::string,LocoID> LocoBaseListFree() const;
+
+		const std::map<std::string,DataModel::LocoConfig> LocoConfigsByName() const;
+
+		const DataModel::LocoConfig GetLocoBase(const DataModel::ObjectIdentifier& locoBaseIdentifier) const;
 
 		const std::map<std::string,LocoID> LocoBaseIdsByName() const;
 
+		Logger::Logger* CheckFreeingTrack(const DataModel::ObjectIdentifier& locoBaseIdentifier,
+			const TrackID trackID) const;
+
 		const std::string& GetLocoBaseName(const DataModel::ObjectIdentifier& locoBaseIdentifier) const;
+
+		bool LocationReached(const DataModel::ObjectIdentifier& locoBaseIdentifier,
+			const FeedbackID feedbackID);
 
 		// accessory base
 		inline DataModel::AccessoryBase* GetAccessoryBase(const DataModel::ObjectIdentifier& accessoryBaseIdentifier) const
@@ -402,23 +354,25 @@ class Manager
 		void AccessoryRemoveMatchKey(const AccessoryID accessoryId);
 
 		// feedback
+		// locoAddress: address of a loco detected on the feedback (e.g. by RailCom), AddressNone if unknown.
 		inline void FeedbackState(const ControlID controlID,
 			const FeedbackPin pin,
-			const DataModel::Feedback::FeedbackState state)
+			const DataModel::Feedback::FeedbackState state,
+			const Address locoAddress = AddressNone)
 		{
-			FeedbackState(controlID, pin, 0, 0, state);
+			FeedbackState(controlID, pin, 0, 0, state, locoAddress);
 		}
 
 		void FeedbackState(const ControlID controlID,
 			const FeedbackPin pin,
 			const FeedbackDevice device,
 			const FeedbackBus bus,
-			const DataModel::Feedback::FeedbackState state);
+			const DataModel::Feedback::FeedbackState state,
+			const Address locoAddress = AddressNone);
 
 		void FeedbackState(const FeedbackID feedbackID, const DataModel::Feedback::FeedbackState state);
 		void FeedbackPublishState(const DataModel::Feedback* feedback);
 		DataModel::Feedback* GetFeedback(const FeedbackID feedbackID) const;
-		DataModel::Feedback* GetFeedbackUnlocked(const FeedbackID feedbackID) const;
 		const std::string& GetFeedbackName(const FeedbackID feedbackID) const;
 
 		inline const std::map<FeedbackID,DataModel::Feedback*>& FeedbackList() const
@@ -743,15 +697,21 @@ class Manager
 		void TrackPublishState(const DataModel::Track* track);
 		bool RouteRelease(const RouteID routeID);
 
-		bool LocoDestinationReached(const DataModel::LocoBase* loco,
-			const DataModel::Route* route,
-			const DataModel::Track* track);
+		bool LocoDestinationReached(const DataModel::ObjectIdentifier& locoIdentifier,
+			const std::string& locoName,
+			const RouteID routeID,
+			const std::string& routeName,
+			const TrackID trackID,
+			const std::string& trackName);
 
 		bool LocoBaseStart(const DataModel::ObjectIdentifier& locoBaseIdentifier);
+
 		bool LocoBaseStartAll();
 
 		bool LocoBaseStop(const DataModel::ObjectIdentifier& locoBaseIdentifier);
+
 		bool LocoBaseStopAll();
+
 		void LocoBaseStopAllImmediately(const ControlType controlType);
 
 		bool LocoBaseAddTimeTable(const DataModel::ObjectIdentifier& locoBaseIdentifier,
@@ -821,12 +781,15 @@ class Manager
 		ControlID GetPossibleControlForAccessory() const;
 		ControlID GetPossibleControlForFeedback() const;
 
+		void ProgramReadMfx(const ControlID controlID, const Address address);
 		void ProgramRead(const ControlID controlID, const ProgramMode mode, const Address address, const CvNumber cv);
 		void ProgramWrite(const ControlID controlID, const ProgramMode mode, const Address address, const CvNumber cv, const CvValue value);
 		void ProgramValue(const CvNumber cv, const CvValue value);
+		void DecoderDataMfx(const Hardware::Protocols::DecoderDataMfx& decoderDataMfx);
 
 		inline static void ProgramDccValueStatic(Manager* manager, const CvNumber cv, const CvValue value)
 		{
+			Utils::Utils::SetThreadName("ProgramDccValueStatic");
 			manager->ProgramValue(cv, value);
 		}
 
@@ -847,7 +810,9 @@ class Manager
 			return serverEnabled;
 		}
 
-		DataModel::ObjectIdentifier GetIdentifierOfServerLocoAddress(const Address serverAddress) const;
+		DataModel::LocoConfig GetLocoOfServerAddress(const Address serverAddress) const;
+
+		// FIXME: replace with DataModel::AccessoryConfig GetAccessoryOfServerAddress(const Address serverAddress) const;
 		DataModel::ObjectIdentifier GetIdentifierOfServerAccessoryAddress(const Address serverAddress) const;
 
 	private:
@@ -855,9 +820,70 @@ class Manager
 
 		ControlInterface* GetControl(const ControlID controlID) const;
 
-		DataModel::Loco* GetLoco(const ControlID controlID,
+		const std::string& GetLocoName(const LocoID locoID) const;
+
+		DataModel::Loco* GetLocoInternal(const LocoID locoID) const;
+
+		// finds loco by protocol and address only (without controlID), locoMutex must be locked by caller
+		DataModel::Loco* GetLocoInternal(const Protocol protocol,
+			const Address address) const;
+
+		DataModel::Loco* GetLocoInternal(const ControlID controlID,
 			const Protocol protocol,
 			const Address address) const;
+
+		const std::string& GetMultipleUnitName(const MultipleUnitID multipleUnitID) const;
+
+		DataModel::MultipleUnit* GetMultipleUnitInternal(const MultipleUnitID multipleUnitId) const;
+
+	public:
+		// FIXME: make this private
+		DataModel::LocoBase* GetLocoBaseInternal(const DataModel::ObjectIdentifier& locoBaseIdentifier) const;
+	private:
+
+		bool LocoBaseSpeedInternal(DataModel::LocoBase* locoBase,
+			const Speed speed);
+
+		void LocoBasePublishSpeed(const ControlType controlType,
+			const ControlID controlID,
+			const LocoID locoID,
+			const LocoType locoType,
+			const Protocol protocol,
+			const Address address,
+			const Address serverAddress,
+			const std::string& name,
+			const Speed speed);
+
+		bool LocoBaseOrientation(DataModel::LocoBase* loco,
+			const Orientation orientation);
+
+		void LocoBasePublishOrientation(const ControlType controlType,
+			const ControlID controlID,
+			const LocoID locoID,
+			const LocoType locoType,
+			const Protocol protocol,
+			const Address address,
+			const Address serverAddress,
+			const std::string& name,
+			const Orientation orientation);
+
+		bool LocoBaseFunctionState(DataModel::LocoBase* loco,
+			const DataModel::LocoFunctionNr function,
+			const DataModel::LocoFunctionState on);
+
+		void LocoBasePublishFunctionState(const ControlType controlType,
+			const ControlID controlID,
+			const LocoID locoID,
+			const LocoType locoType,
+			const Protocol protocol,
+			const Address address,
+			const Address serverAddress,
+			const std::string& name,
+			const DataModel::LocoFunctionNr function,
+			const DataModel::LocoFunctionState state);
+
+		void LocoBasePublishRelease(const DataModel::ObjectIdentifier& locoIdentifier,
+			const std::string& locoName);
 
 		DataModel::Accessory* GetAccessory(const ControlID controlID,
 			const Protocol protocol,
@@ -870,6 +896,8 @@ class Manager
 			const FeedbackPin pin,
 			const FeedbackDevice device,
 			const FeedbackBus bus) const;
+
+		DataModel::Feedback* GetFeedbackUnlocked(const FeedbackID feedbackID) const;
 
 		DataModel::Signal* GetSignal(const ControlID controlID, const Protocol protocol, const Address address) const;
 
@@ -1012,8 +1040,6 @@ class Manager
 		bool CheckControlProtocolAddress(const AddressType type, const ControlID controlID, const Protocol protocol, const Address address, std::string& result);
 		const std::map<std::string,Protocol> ProtocolsOfControl(const AddressType type, const ControlID) const;
 
-		bool LocoBaseReleaseInternal(DataModel::LocoBase* locoBase);
-
 		bool LayerHasElements(const DataModel::Layer* layer,
 			std::string& result);
 
@@ -1039,8 +1065,16 @@ class Manager
 
 		void ControlCheckerWorker();
 
+		// FIXME: if all methods are fixed this should not be needed anymore (mutex using)
 		template<class ID, class T>
-		T* CreateAndAddObject(std::map<ID,T*>& objects, std::mutex& mutex);
+		T* CreateAndAddObject(std::map<ID,T*>& objects, std::mutex& mutex)
+		{
+			std::lock_guard<std::mutex> Guard(mutex);
+			return CreateAndAddObject(objects);
+		}
+
+		template<class ID, class T>
+		T* CreateAndAddObject(std::map<ID,T*>& objects);
 
 		Hardware::HardwareParams* CreateAndAddControl();
 
@@ -1111,10 +1145,13 @@ class Manager
 			DataModel::Track* track);
 
 		void InitLocos();
+		void InitLocosWorker();
+		void RequestInitLocos();
 
 		static inline void InitLocosStatic(Manager* manager)
 		{
-			manager->InitLocos();
+			Utils::Utils::SetThreadName("InitLocos");
+			manager->InitLocosWorker();
 		}
 
 		void ProgramCheckBooster(const ProgramMode mode);
@@ -1139,6 +1176,7 @@ class Manager
 		// loco
 		std::map<LocoID,DataModel::Loco*> locos;
 		mutable std::mutex locoMutex;
+		Address lastMfxSid;
 
 		// multiple unit
 		std::map<LocoID,DataModel::MultipleUnit*> multipleUnits;
@@ -1196,12 +1234,25 @@ class Manager
 		DataModel::Loco::NrOfTracksToReserve nrOfTracksToReserve;
 
 		volatile bool run;
-		volatile bool debounceRun;
+		// debounceRun and controlCheckerRun are protected by workerMutex,
+		// workerCondition wakes up the workers immediately on shutdown
+		bool debounceRun;
 		std::thread debounceThread;
-		volatile bool controlCheckerRun;
+		bool controlCheckerRun;
 		std::thread controlCheckerThread;
+		std::mutex workerMutex;
+		std::condition_variable workerCondition;
+		// held by DebounceWorker during a whole debounce pass and by FeedbackDelete before deleting a feedback,
+		// so that a feedback is never deleted while it is being debounced.
+		// Lock order: feedbackDebounceMutex before feedbackMutex
+		std::mutex feedbackDebounceMutex;
 
 		volatile bool initLocosDone;
+		bool initLocosRun;
+		bool initLocosRequested;
+		std::mutex initLocosMutex;
+		std::condition_variable initLocosCondition;
+		std::thread initLocosThread;
 
 		bool serverEnabled;
 

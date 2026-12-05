@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -20,6 +20,7 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -72,10 +73,10 @@ namespace Server { namespace Web
 			:	logger(Logger::Logger::GetLogger("WebClient # " + std::to_string(id))),
 				id(id),
 				connection(connection),
-				run(false),
+				run(true),
 				terminated(false),
 				server(webserver),
-				clientThread(&WebClient::Worker, this),
+				clientThread(),
 				manager(manager),
 				cluster(manager, *this),
 				track(manager, *this, logger),
@@ -86,6 +87,7 @@ namespace Server { namespace Web
 				headOnly(false),
 				buttonID(0)
 			{
+				clientThread = std::thread(&WebClient::Worker, this);
 			}
 
 			~WebClient();
@@ -95,6 +97,8 @@ namespace Server { namespace Web
 			inline void Stop()
 			{
 				run = false;
+				// wake up the worker thread if it is waiting for data of the browser
+				connection->ShutdownReceive();
 			}
 
 			inline bool IsTerminated()
@@ -203,11 +207,42 @@ namespace Server { namespace Web
 		private:
 			void InterpretClientRequest(const std::deque<std::string>& lines, std::string& method, std::string& uri, std::string& protocol, std::map<std::string,std::string>& arguments, std::map<std::string,std::string>& headers);
 			void HandleLoco(const std::map<std::string, std::string>& arguments);
+
 			void PrintMainHTML();
-			void DeliverFile(const std::string& file);
-			void DeliverFileInternal(FILE* f, const char* realFile, const std::string& file);
 			void HandleCs2Config(const std::string& uri);
+
+			std::string GetUriWithArguments(const std::string& method,
+				const std::string& uri,
+				const std::map<std::string,std::string>& arguments) const;
+
+			void ParseUrlEncodedArguments(const std::string& encodedArguments,
+				std::map<std::string,std::string>& arguments);
+
+			void ParseMultipartFormData(const std::string& body,
+				const std::string& boundary,
+				std::map<std::string,std::string>& arguments,
+				std::string& file);
+
+			std::string GetHeaderParameter(const std::string& headerValue,
+				const std::string& parameterName);
+
+			std::string GetHeader(const std::map<std::string,std::string>& headers,
+				const std::string& key,
+				const std::string& defaultValue = "");
+
+			std::string ReformatLocoImage(const std::string& image,
+				const unsigned int width,
+				const unsigned int height,
+				bool& success) const;
+
+			void DeliverFile(const std::string& virtualFile);
+
+			void DeliverFileInternal(FILE* filePointer,
+				const std::string& realFile,
+				const std::string& virtualFile);
+
 			HtmlTag HtmlTagLocoSelector(const std::string& selector, const LocoID locoID = LocoNone) const;
+
 			HtmlTag HtmlTagLayerSelector(const LayerID layerID = LayerNone) const;
 
 			HtmlTag HtmlTagMatchKeyProtocolLoco(const ControlID controlID,
@@ -225,6 +260,7 @@ namespace Server { namespace Web
 
 			HtmlTag HtmlTagProgramModeSelector(const ControlID controlID, ProgramMode& mode) const;
 			HtmlTag HtmlTagCvFields(const ControlID controlID, const ProgramMode programMode) const;
+			HtmlTag HtmlTagMfxFields(const ControlID controlID) const;
 
 			HtmlTag HtmlTagInput8BitValueWithLabel() const;
 
@@ -248,7 +284,8 @@ namespace Server { namespace Web
 			void HandleLocoBaseOrientation(const std::map<std::string,std::string>& arguments);
 			void HandleLocoFunction(const std::map<std::string, std::string>& arguments);
 			void HandleLocoEdit(const std::map<std::string, std::string>& arguments);
-			void HandleLocoSave(const std::map<std::string, std::string>& arguments);
+			void HandleLocoSave(const std::map<std::string, std::string>& arguments, const std::string& postFile);
+			void HandleLocoImage(const std::string& uri);
 			void HandleLocoList();
 			void HandleLocoAskDelete(const std::map<std::string, std::string>& arguments);
 			void HandleLocoDelete(const std::map<std::string, std::string>& arguments);
@@ -299,6 +336,8 @@ namespace Server { namespace Web
 			void HandleProgramModeSelector(const std::map<std::string,std::string>& arguments);
 			void HandleProgramRead(const std::map<std::string,std::string>& arguments);
 			void HandleProgramWrite(const std::map<std::string,std::string>& arguments);
+			void HandleProgramReadMfx(const std::map<std::string,std::string>& arguments);
+			void HandleProgramWriteMfx(const std::map<std::string,std::string>& arguments);
 			void HandleCvFields(const std::map<std::string,std::string>& arguments);
 			void HandleNewPosition(const std::map<std::string,std::string>& arguments);
 			void HandleNewPositionInternal(const std::map<std::string,std::string>& arguments, std::string& result);
@@ -309,8 +348,8 @@ namespace Server { namespace Web
 			Logger::Logger* logger;
 			unsigned int id;
 			Network::TcpConnection* connection;
-			volatile bool run;
-			bool terminated;
+			volatile std::atomic_bool run;
+			volatile std::atomic_bool terminated;
 			WebServer& server;
 			std::thread clientThread;
 			Manager& manager;

@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -27,7 +27,7 @@ namespace Utils
 {
 	int Integer::StringToInteger(const std::string& value, const int defaultValue)
 	{
-		size_t valueSize = value.length();
+		const size_t valueSize = value.length();
 		if (valueSize == 0)
 		{
 			return defaultValue;
@@ -35,7 +35,7 @@ namespace Utils
 
 		char* end;
 		const char* start = value.c_str();
-		long longValue = std::strtol(start, &end, 10);
+		const long longValue = std::strtol(start, &end, 10);
 		if (errno == ERANGE || start == end)
 		{
 			return defaultValue;
@@ -49,7 +49,7 @@ namespace Utils
 
 	int Integer::StringToInteger(const std::string& value, const int min, const int max)
 	{
-		int intValue = StringToInteger(value, min);
+		const int intValue = StringToInteger(value, min);
 
 		if (intValue < min)
 		{
@@ -66,7 +66,7 @@ namespace Utils
 
 	long Integer::HexToInteger(const std::string& value, const long defaultValue)
 	{
-		size_t valueSize = value.length();
+		const size_t valueSize = value.length();
 		if (valueSize == 0)
 		{
 			return defaultValue;
@@ -74,7 +74,7 @@ namespace Utils
 
 		char* end;
 		const char* start = value.c_str();
-		long longValue = std::strtol(start, &end, 16);
+		const long longValue = std::strtol(start, &end, 16);
 		if (errno == ERANGE || start == end)
 		{
 			return defaultValue;
@@ -176,7 +176,7 @@ namespace Utils
 		return output;
 	}
 
-	std::string Integer::IntegerToHex(const unsigned int input, const unsigned int size)
+	std::string Integer::IntegerToHex(const unsigned long int input, const unsigned int size)
 	{
 		if (input == 0)
 		{
@@ -184,7 +184,7 @@ namespace Utils
 		}
 		std::string output;
 
-		unsigned int decimal = input;
+		unsigned long int decimal = input;
 		unsigned int internalSize = 0;
 		while (decimal)
 		{

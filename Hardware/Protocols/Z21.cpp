@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -235,7 +235,7 @@ namespace Hardware
 			Send(buffer, sizeof(buffer));
 		}
 
-		void Z21::LocoFunction(__attribute__ ((unused)) const Protocol protocol,
+		void Z21::LocoFunctionState(__attribute__ ((unused)) const Protocol protocol,
 		    const Address address,
 		    const DataModel::LocoFunctionNr function,
 		    const DataModel::LocoFunctionState on)
@@ -252,11 +252,11 @@ namespace Hardware
 			Send(buffer, sizeof(buffer));
 		}
 
-		void Z21::LocoSpeedOrientationFunctions(const Protocol protocol,
+		void Z21::LocoSpeedOrientationFunctionStates(const Protocol protocol,
 		    const Address address,
 		    const Speed speed,
 		    const Orientation orientation,
-		    std::vector<DataModel::LocoFunctionEntry>& functions)
+		    const std::vector<DataModel::LocoFunctionEntry>& functions)
 		{
 			if (!LocoProtocolSupported(protocol))
 			{
@@ -266,7 +266,7 @@ namespace Hardware
 			LocoSpeedOrientation(protocol, address, speed, orientation);
 			for (const DataModel::LocoFunctionEntry& function : functions)
 			{
-				LocoFunction(protocol, address, function.nr, function.state);
+				LocoFunctionState(protocol, address, function.nr, function.state);
 			}
 		}
 
@@ -936,28 +936,36 @@ namespace Hardware
 			pin <<= 3;
 			pin += port;
 			++pin;
-			uint8_t type = buffer[9];
-			uint16_t value1 = Utils::Integer::DataLittleEndianToShort(buffer + 10);
-			DataModel::Feedback::FeedbackState state;
+			const uint8_t type = buffer[9];
+			const uint16_t value1 = Utils::Integer::DataLittleEndianToShort(buffer + 10);
 			switch (type)
 			{
 				case 0x01:
+				{
+					// Occupancy: bit 12 of value1 is set if occupied.
+					const DataModel::Feedback::FeedbackState state = static_cast<DataModel::Feedback::FeedbackState>((value1 >> 12) & 0x0001);
+					manager->FeedbackState(controlID, pin, state);
+					return;
+				}
+
+				case 0x11:
+				{
+					// RailCom: value1 and value2 contain the 1st and 2nd loco address (types 0x12 - 0x1F the further ones).
+					// Bits 14 and 15 contain the orientation of the loco.
+					// RailControl only stores one loco address per feedback, so only the 1st address is used.
+					const Address locoAddress = value1 & 0x3FFF;
+					if (locoAddress == AddressNone)
 					{
-					value1 >>= 12;
-					value1 &= 0x0001;
-					state = static_cast<DataModel::Feedback::FeedbackState>(value1);
-					break;
+						// No RailCom address does not mean that the feedback is free.
+						return;
+					}
+					manager->FeedbackState(controlID, pin, DataModel::Feedback::FeedbackStateOccupied, locoAddress);
+					return;
 				}
 
 				default:
-					{
-					state =
-					    (value1 > 0 ? DataModel::Feedback::FeedbackStateOccupied :
-					                  DataModel::Feedback::FeedbackStateFree);
-					break;
-				}
+					return;
 			}
-			manager->FeedbackState(controlID, pin, state);
 		}
 
 		void Z21::SendGetSerialNumber()

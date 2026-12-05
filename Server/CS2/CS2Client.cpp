@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -21,7 +21,6 @@ along with RailControl; see the file LICENCE. If not see
 #include <cstring>		//memset
 
 #include "DataModel/AccessoryBase.h"
-#include "DataModel/LocoBase.h"
 #include "DataModel/ObjectIdentifier.h"
 #include "Manager.h"
 #include "Server/CS2/CS2Client.h"
@@ -112,48 +111,38 @@ namespace Server { namespace CS2
 		Send(buffer);
 	}
 
-	void CS2Client::SendLocoInfo(const DataModel::LocoBase* loco)
+	void CS2Client::SendLocoSpeed(const Protocol protocol, const Address address, const Speed speed)
 	{
-		if (loco == nullptr)
-		{
-			return;
-		}
+		unsigned char buffer[CANCommandBufferLength];
+		CreateCommandHeader(buffer, CanCommandLocoSpeed, CanResponseResponse, 6);
+		CreateLocalIDLoco(buffer, protocol, address);
+		Utils::Integer::ShortToDataBigEndian(speed, buffer + 9);
+		logger->HexOut(buffer, CANCommandBufferLength);
+		Send(buffer);
+	}
 
-		const Protocol protocol = loco->GetProtocol();
-		const Address address = loco->GetAddress();
+	void CS2Client::SendLocoOrientation(const Protocol protocol, const Address address, const Orientation orientation)
+	{
+		unsigned char buffer[CANCommandBufferLength];
+		CreateCommandHeader(buffer, CanCommandLocoDirection, CanResponseResponse, 5);
+		CreateLocalIDLoco(buffer, protocol, address);
+		buffer[9] = (orientation == OrientationRight ? 1 : 2);
+		logger->HexOut(buffer, CANCommandBufferLength);
+		Send(buffer);
+	}
 
-		// Send speed
-		{
-			unsigned char buffer[CANCommandBufferLength];
-			CreateCommandHeader(buffer, CanCommandLocoSpeed, CanResponseResponse, 6);
-			CreateLocalIDLoco(buffer, protocol, address);
-			Utils::Integer::ShortToDataBigEndian(loco->GetSpeed(), buffer + 9);
-			logger->HexOut(buffer, CANCommandBufferLength);
-			Send(buffer);
-		}
-
-		// Send direction
-		{
-			unsigned char buffer[CANCommandBufferLength];
-			CreateCommandHeader(buffer, CanCommandLocoDirection, CanResponseResponse, 5);
-			CreateLocalIDLoco(buffer, protocol, address);
-			buffer[9] = (loco->GetOrientation() == OrientationRight ? 1 : 2);
-			logger->HexOut(buffer, CANCommandBufferLength);
-			Send(buffer);
-		}
-
-		// Send function states
-		std::vector<DataModel::LocoFunctionEntry> functions = loco->GetFunctionStates();
-		for (const DataModel::LocoFunctionEntry& function : functions)
-		{
-			unsigned char buffer[CANCommandBufferLength];
-			CreateCommandHeader(buffer, CanCommandLocoFunction, CanResponseResponse, 6);
-			CreateLocalIDLoco(buffer, protocol, address);
-			buffer[9] = function.nr;
-			buffer[10] = function.state;
-			logger->HexOut(buffer, CANCommandBufferLength);
-			Send(buffer);
-		}
+	void CS2Client::SendLocoFunctionState(const Protocol protocol,
+		const Address address,
+		const DataModel::LocoFunctionNr function,
+		const DataModel::LocoFunctionState state)
+	{
+		unsigned char buffer[CANCommandBufferLength];
+		CreateCommandHeader(buffer, CanCommandLocoFunction, CanResponseResponse, 6);
+		CreateLocalIDLoco(buffer, protocol, address);
+		buffer[9] = function;
+		buffer[10] = state;
+		logger->HexOut(buffer, CANCommandBufferLength);
+		Send(buffer);
 	}
 
 	void CS2Client::SendAccessoryInfo(const DataModel::AccessoryBase* accessory)

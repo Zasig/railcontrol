@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -28,7 +28,6 @@ along with RailControl; see the file LICENCE. If not see
 #include "Hardware/LocoCache.h"
 #include "Hardware/Protocols/MaerklinCANCommon.h"
 #include "Logger/Logger.h"
-#include "Utils/Integer.h"
 
 // CAN protocol specification at http://streaming.maerklin.de/public-media/cs2/cs2CAN-Protokoll-2_0.pdf
 // Very interesting is also:
@@ -105,7 +104,7 @@ namespace Hardware { namespace Protocols
 				MaerklinCANCommon::LocoOrientation(protocol, address, orientation);
 			}
 
-			void LocoFunction(const Protocol protocol,
+			void LocoFunctionState(const Protocol protocol,
 				const Address address,
 				const DataModel::LocoFunctionNr function,
 				const DataModel::LocoFunctionState on) override
@@ -120,6 +119,11 @@ namespace Hardware { namespace Protocols
 				__attribute__((unused)) const DataModel::AccessoryPulseDuration duration) override
 			{
 				MaerklinCANCommon::Accessory(protocol, address, state, on);
+			}
+
+			void ProgramReadMfx(const Address address) override
+			{
+				MaerklinCANCommon::ProgramReadMfx(address);
 			}
 
 			void ProgramRead(const ProgramMode mode,
@@ -155,6 +159,7 @@ namespace Hardware { namespace Protocols
 			void SetLocoIdOfMatchKey(const LocoID locoId, const std::string& matchKey) override
 			{
 				locoCache.SetLocoId(locoId, matchKey);
+				IncrementMfxCounter();
 			}
 
 			void SetMultipleUnitIdOfMatchKey(const LocoID locoId, const std::string& matchKey) override
@@ -165,15 +170,16 @@ namespace Hardware { namespace Protocols
 		protected:
 			inline MaerklinCAN(const HardwareParams* params,
 				const std::string& fullName,
-				const std::string& shortName)
+				const std::string& shortName,
+				const bool cs2MainEmulation)
 			:	HardwareInterface(params->GetManager(),
 					params->GetControlID(),
 					fullName,
 					shortName),
-				MaerklinCANCommon("affeaffe",
+				MaerklinCANCommon("affeaffa",
 					params->GetControlID(),
 					params->GetManager(),
-					Utils::Utils::StringToBool(params->GetArg2()),
+					cs2MainEmulation,
 					HardwareInterface::logger),
 				locoCache(params->GetControlID(), params->GetManager())
 			{

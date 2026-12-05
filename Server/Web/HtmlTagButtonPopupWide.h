@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -35,8 +35,17 @@ namespace Server { namespace Web
 			inline HtmlTagButtonPopupWide(const Languages::TextSelector value,
 				const std::string& command,
 				const std::map<std::string,std::string>& arguments = std::map<std::string,std::string>(),
+				const std::string& prevCmd = "",
 				const std::string& tooltip = "")
-			:	HtmlTagButtonPopup(value, command, arguments, tooltip)
+			:	HtmlTagButtonPopup(value, command, arguments, prevCmd, tooltip)
+			{
+				AddClass("wide_button");
+			}
+
+			inline HtmlTagButtonPopupWide(const Languages::TextSelector value,
+				const std::string& command,
+				const std::string& prevCmd)
+			:	HtmlTagButtonPopup(value, command, std::map<std::string,std::string>(), prevCmd)
 			{
 				AddClass("wide_button");
 			}

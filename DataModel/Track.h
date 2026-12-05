@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -21,6 +21,7 @@ along with RailControl; see the file LICENCE. If not see
 #pragma once
 
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -125,7 +126,10 @@ namespace DataModel
 				this->trackType = type;
 			}
 
-			bool SetFeedbackState(const FeedbackID feedbackID, const DataModel::Feedback::FeedbackState state);
+			// locoAddress: address of a loco detected on the feedback (e.g. by RailCom), AddressNone if unknown.
+			bool SetFeedbackState(const FeedbackID feedbackID,
+				const DataModel::Feedback::FeedbackState state,
+				const Address locoAddress = AddressNone);
 
 			inline DataModel::Feedback::FeedbackState GetStateDelayed() const
 			{
@@ -343,7 +347,9 @@ namespace DataModel
 
 			void StopAllSignals(const ObjectIdentifier& locoBaseIdentifier);
 
-			bool FeedbackStateInternal(const FeedbackID feedbackID, const DataModel::Feedback::FeedbackState state);
+			bool FeedbackStateInternal(const FeedbackID feedbackID,
+				const DataModel::Feedback::FeedbackState state,
+				const Address locoAddress);
 			void OrderValidRoutes(std::vector<DataModel::Route*>& validRoutes) const;
 			SelectRouteApproach GetSelectRouteApproachCalculated() const;
 			bool ReleaseForceUnlocked(Logger::Logger* logger, const ObjectIdentifier& locoBaseIdentifier);
@@ -370,5 +376,6 @@ namespace DataModel
 			bool releaseWhenFree;
 			bool showName;
 			std::string displayName;
+			std::set<FeedbackID> occupiedFeedbacks;
 	};
 } // namespace DataModel

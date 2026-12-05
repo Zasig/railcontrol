@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -43,11 +43,13 @@ namespace Network
 
 namespace Server { namespace CS2
 {
-	CS2Server::CS2Server(Manager& manager)
+	CS2Server::CS2Server(Manager& manager, const bool enableTcp, const bool enableUdp)
 	:	ControlInterface(ControlTypeCS2Server),
 		Network::TcpServer("0.0.0.0", CS2ReceiverPort, "CS2Server"),
 		logger(Logger::Logger::GetLogger("CS2Server")),
 		manager(manager),
+		enableTcp(enableTcp),
+		enableUdp(enableUdp),
 		lastClientID(0),
 		runUdp(false),
 		udpServerSocket(-1),
@@ -66,13 +68,21 @@ namespace Server { namespace CS2
 
 	void CS2Server::Start()
 	{
-		StartTcpServer();
-		StartUdpServer();
+		if (enableTcp)
+		{
+			StartTcpServer();
+		}
+		if (enableUdp)
+		{
+			StartUdpServer();
+		}
 
-		// Start HTTP server for CS2 config files on port 80
-		httpServer = new CS2HttpServer(manager);
-		httpServer->Start();
-
+		if (enableTcp || enableUdp)
+		{
+			// Start HTTP server for CS2 config files on port 80
+			httpServer = new CS2HttpServer(manager);
+			httpServer->Start();
+		}
 		logger->Info(Languages::TextCS2ServerStarted);
 	}
 
@@ -82,8 +92,14 @@ namespace Server { namespace CS2
 		{
 			httpServer->Stop();
 		}
-		TerminateUdpServer();
-		TerminateTcpServer();
+		if (enableUdp)
+		{
+			TerminateUdpServer();
+		}
+		if (enableTcp)
+		{
+			TerminateTcpServer();
+		}
 		// stopping all clients
 		for (auto client : clients)
 		{
@@ -123,6 +139,11 @@ namespace Server { namespace CS2
 			close(udpBroadcastSocket);
 			udpBroadcastSocket = -1;
 		}
+		if (udpServerSocket >= 0)
+		{
+			close(udpServerSocket);
+			udpServerSocket = -1;
+		}
 	}
 
 	void CS2Server::UdpSocketCreateBindListen(int family, struct sockaddr* address)
@@ -130,24 +151,24 @@ namespace Server { namespace CS2
 		udpServerSocket = socket(family, SOCK_DGRAM, 0);
 		if (udpServerSocket < 0)
 		{
-//			error = "Unable to create socket for udp server. Unable to serve clients.";
 			return;
 		}
+		Utils::Network::SetCloseOnExec(udpServerSocket);
 
 		int on = 1;
 		int intResult = setsockopt(udpServerSocket, SOL_SOCKET, SO_REUSEADDR, (const void*) &on, sizeof(on));
 		if (intResult < 0)
 		{
-//			error = "Unable to set tcp server socket option SO_REUSEADDR.";
 			close(udpServerSocket);
+			udpServerSocket = -1;
 			return;
 		}
 
 		intResult = bind(udpServerSocket, address, sizeof(struct sockaddr_in));
 		if (intResult < 0)
 		{
-//			error = "Unable to bind socket for udp server to port. Unable to serve clients.";
 			close(udpServerSocket);
+			udpServerSocket = -1;
 			return;
 		}
 
@@ -157,6 +178,7 @@ namespace Server { namespace CS2
 		if (!runUdp)
 		{
 			close(udpServerSocket);
+			udpServerSocket = -1;
 			return;
 		}
 		udpServerThread = std::thread(&Server::CS2::CS2Server::UdpWorker, this);
@@ -324,45 +346,51 @@ namespace Server { namespace CS2
 	}
 
 	void CS2Server::LocoBaseSpeed(__attribute__((unused)) const ControlType controlType,
-		const LocoBase* locoBase,
+		__attribute__((unused)) const ControlID controlID,
+		__attribute__((unused)) const LocoID locoID,
+		__attribute__((unused)) const LocoType locoType,
+		__attribute__((unused)) const Protocol protocol,
+		__attribute__((unused)) const Address address,
+		__attribute__((unused)) const Address serverAddress,
+		__attribute__((unused)) const std::string& name,
 		__attribute__((unused)) const Speed speed)
 	{
-		if (nullptr == locoBase)
-		{
-			return;
-		}
 		for (auto client : clients)
 		{
-			client->SendLocoInfo(locoBase);
+			client->SendLocoSpeed(protocol, address, speed);
 		}
 	}
 
 	void CS2Server::LocoBaseOrientation(__attribute__((unused)) const ControlType controlType,
-		const LocoBase* locoBase,
+		__attribute__((unused)) const ControlID controlID,
+		__attribute__((unused)) const LocoID locoID,
+		__attribute__((unused)) const LocoType locoType,
+		__attribute__((unused)) const Protocol protocol,
+		__attribute__((unused)) const Address address,
+		__attribute__((unused)) const Address serverAddress,
+		__attribute__((unused)) const std::string& name,
 		__attribute__((unused)) const Orientation orientation)
 	{
-		if (nullptr == locoBase)
-		{
-			return;
-		}
 		for (auto client : clients)
 		{
-			client->SendLocoInfo(locoBase);
+			client->SendLocoOrientation(protocol, address, orientation);
 		}
 	}
 
-	void CS2Server::LocoBaseFunction(__attribute__((unused)) const ControlType controlType,
-		const LocoBase* locoBase,
+	void CS2Server::LocoBaseFunctionState(__attribute__((unused)) const ControlType controlType,
+		__attribute__((unused)) const ControlID controlID,
+		__attribute__((unused)) const LocoID locoID,
+		__attribute__((unused)) const LocoType locoType,
+		__attribute__((unused)) const Protocol protocol,
+		__attribute__((unused)) const Address address,
+		__attribute__((unused)) const Address serverAddress,
+		__attribute__((unused)) const std::string& name,
 		__attribute__((unused)) const LocoFunctionNr function,
 		__attribute__((unused)) const LocoFunctionState state)
 	{
-		if (!locoBase)
-		{
-			return;
-		}
 		for (auto client : clients)
 		{
-			client->SendLocoInfo(locoBase);
+			client->SendLocoFunctionState(protocol, address, function, state);
 		}
 	}
 

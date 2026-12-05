@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -19,8 +19,11 @@ along with RailControl; see the file LICENCE. If not see
 */
 
 #include <cstring>
+#include <ctime>
 #include <deque>
+#include <sstream>
 
+#include "DataModel/LocoConfig.h"
 #include "Hardware/Protocols/MaerklinCANCommon.h"
 #include "Hardware/ZLib.h"
 
@@ -39,9 +42,7 @@ namespace Hardware { namespace Protocols
 
 	MaerklinCANCommon::~MaerklinCANCommon()
 	{
-		run = false;
-		receiverThread.join();
-		pingThread.join();
+		Stop();
 		while (canFiles.size())
 		{
 			vector<struct CanFile>::iterator firstCanFile = canFiles.begin();
@@ -49,10 +50,25 @@ namespace Hardware { namespace Protocols
 		}
 	}
 
+	void MaerklinCANCommon::Stop()
+	{
+		run = false;
+		if (receiverThread.joinable())
+		{
+			receiverThread.join();
+		}
+		if (pingThread.joinable())
+		{
+			pingThread.join();
+		}
+		pendingMfxBindings.clear();
+		pendingMfxVerifications.clear();
+	}
+
 	void MaerklinCANCommon::Wait(const unsigned int duration) const
 	{
 		unsigned int wait = duration;
-		while (run && (!hasCs2Main || isCs2Main) && wait)
+		while (run && (!hasCs2Main || isCs2MainEmulation) && wait)
 		{
 			Utils::Utils::SleepForSeconds(1);
 			--wait;
@@ -74,13 +90,27 @@ namespace Hardware { namespace Protocols
 
 		Wait(1);
 
-		while (run && (!hasCs2Main || isCs2Main))
+		bool verifySent = false;
+		while (run && (!hasCs2Main || isCs2MainEmulation))
 		{
-			Ping();
-			Wait(10);
+			SendBootloaderCan();
+			Utils::Utils::SleepForMilliseconds(100);
+			SendPing();
+			if (isCs2MainEmulation)
+			{
+				// The MS2 starts discovery with a one-byte, zero-range request.
+				// Initiate it once after the booster is on so the Gleisbox can report new mfx UIDs.
+				if (!verifySent && manager->Booster() == BoosterStateGo)
+				{
+					Wait(1);
+					VerifyAllMfxLocos();
+					verifySent = true;
+				}
+			}
+			Wait(20);
 		}
 
-		if (run && hasCs2Main && !isCs2Main)
+		if (run && hasCs2Main && !isCs2MainEmulation)
 		{
 			RequestLoks();
 		}
@@ -97,14 +127,7 @@ namespace Hardware { namespace Protocols
 		buffer[1] = (command << 1) | (response & 0x01);
 		Utils::Integer::ShortToDataBigEndian(hash, buffer + 2);
 		buffer[4] = length;
-		buffer[5] = 0;
-		buffer[6] = 0;
-		buffer[7] = 0;
-		buffer[8] = 0;
-		buffer[9] = 0;
-		buffer[10] = 0;
-		buffer[11] = 0;
-		buffer[12] = 0;
+		std::memset(buffer + 5, 0, 8);
 	}
 
 	void MaerklinCANCommon::ParseAddressProtocol(const Address input,
@@ -160,6 +183,44 @@ namespace Hardware { namespace Protocols
 
 		protocol = ProtocolNone;
 		address = 0;
+	}
+
+	const char* MaerklinCANCommon::DeviceTypeAsString(const uint16_t deviceType)
+	{
+		switch (deviceType)
+		{
+			case CanDeviceGfp:
+				return "Gleisformat Prozessor";
+
+			case CanDeviceGleisbox:
+			case CanDeviceGleisbox_2:
+				return "Gleisbox";
+
+			case CanDeviceConnect6021:
+				return "Connect 6021";
+
+			case CanDeviceMs2:
+			case CanDeviceMs2_2:
+			case CanDeviceMs2_3:
+			case CanDeviceMs2_4:
+				return "MS2";
+
+			case CanDeviceWireless:
+				return "Wireless";
+
+			case CanDeviceCs2Main:
+				return "CS2 Main";
+
+			case CanDeviceCs2Secondary:
+			case CanDeviceCs2Secondary_2:
+				return "CS2 Secondary";
+
+			case CanDeviceLinkS88:
+				return "Link S88";
+
+			default:
+				return "unknown";
+		}
 	}
 
 	MaerklinCANCommon::CanFileCrc MaerklinCANCommon::CalcCrc(const unsigned char *data, const size_t length)
@@ -224,7 +285,7 @@ namespace Hardware { namespace Protocols
 		string uidString = Utils::Integer::IntegerToHex(uid);
 		// FIXME: params->SetArg5(uidString);
 		hash = CalcHash(uid);
-		logger->Info(Languages::TextMyUidHash, uidString, Utils::Integer::IntegerToHex(hash));
+		logger->Info(Languages::TextMaerklinCanStarting, uidString, Utils::Integer::IntegerToHex(hash), Languages::GetOnOff(isCs2MainEmulation));
 	}
 
 	void MaerklinCANCommon::CreateLocalIDLoco(unsigned char* buffer,
@@ -322,7 +383,15 @@ namespace Hardware { namespace Protocols
 		SendInternal(buffer);
 	}
 
-	void MaerklinCANCommon::ProgramRead(const ProgramMode mode, const Address address, const CvNumber cv)
+	void MaerklinCANCommon::ProgramReadMfx(const Address address)
+	{
+		DecoderHandlerMfx::ReadMfxDecoder(address);
+	}
+
+	void MaerklinCANCommon::ProgramRead(const ProgramMode mode,
+		const Address address,
+		const CvNumber cv,
+		const uint8_t count)
 	{
 		Address addressInternal = address;
 		Protocol protocol = ProtocolNone;
@@ -334,7 +403,7 @@ namespace Hardware { namespace Protocols
 				break;
 
 			case ProgramModeMfx:
-				logger->Info(Languages::TextProgramMfxRead, address, cv);
+				logger->Info(Languages::TextProgramMfxRead, address, cv & 0x3FF, cv >> 10);
 				protocol = ProtocolMFX;
 				break;
 
@@ -345,11 +414,19 @@ namespace Hardware { namespace Protocols
 		CreateCommandHeader(buffer, CanCommandReadConfig, CanResponseCommand, 7);
 		CreateLocalIDLoco(buffer, protocol, addressInternal);
 		Utils::Integer::ShortToDataBigEndian(cv, buffer + 9);
-		buffer[11] = 1;
+		buffer[11] = count;
 		SendInternal(buffer);
 	}
 
-	void MaerklinCANCommon::ProgramWrite(const ProgramMode mode, const Address address, const CvNumber cv,
+	void MaerklinCANCommon::ReadMfxCVValue(const Address sid, const CvNumber cv, const CvIndex index, const uint8_t count)
+	{
+		// The index is coded in the upper 6 bits of the CV number.
+		ProgramRead(ProgramModeMfx, sid, (static_cast<CvNumber>(index) << 10) | (cv & 0x3FF), count);
+	}
+
+	void MaerklinCANCommon::ProgramWrite(const ProgramMode mode,
+		const Address address,
+		const CvNumber cv,
 		const CvValue value)
 	{
 		Address addressInternal = address;
@@ -382,7 +459,7 @@ namespace Hardware { namespace Protocols
 				break;
 
 			case ProgramModeMfx:
-				logger->Info(Languages::TextProgramMfxWrite, address, cv, value);
+				logger->Info(Languages::TextProgramMfxWrite, address, cv & 0x3FF, cv >> 10, value);
 				protocol = ProtocolMFX;
 				controlFlags = 1 << 7;
 				break;
@@ -399,11 +476,44 @@ namespace Hardware { namespace Protocols
 		SendInternal(buffer);
 	}
 
-	void MaerklinCANCommon::Ping()
+	void MaerklinCANCommon::SendPing()
 	{
 		unsigned char buffer[CANCommandBufferLength];
 		CreateCommandHeader(buffer, CanCommandPing, CanResponseCommand, 0);
 		SendInternal(buffer);
+	}
+
+	void MaerklinCANCommon::IncrementMfxCounter()
+	{
+		++mfxCounter;
+		unsigned char buffer[CANCommandBufferLength];
+		// DLC 7: UID (4 bytes) + subcommand (1 byte) + counter (2 bytes)
+		CreateCommandHeader(buffer, CanCommandSystem, CanResponseCommand, 7);
+		buffer[9] = CanSubCommandMfxCounter;
+		Utils::Integer::ShortToDataBigEndian(mfxCounter, buffer + 10);
+		SendInternal(buffer);
+	}
+
+	void MaerklinCANCommon::SendBootloaderCan()
+	{
+		unsigned char buffer[CANCommandBufferLength];
+		CreateCommandHeader(buffer, CanCommandBootloaderCan, CanResponseCommand, 0);
+		SendInternal(buffer);
+	}
+
+	void MaerklinCANCommon::VerifyAllMfxLocos()
+	{
+		// Verify only locomotives assigned to this controller.
+		const vector<std::pair<MfxUid,Address>> mfxLocos = manager->LocoMfxUidsSids(controlID);
+		for (const std::pair<MfxUid,Address>& mfxLoco : mfxLocos)
+		{
+			{
+				const std::lock_guard<std::mutex> lock(pendingMfxVerificationsMutex);
+				pendingMfxVerifications[mfxLoco.first] = mfxLoco.second;
+			}
+			SendMfxVerify(mfxLoco.first, mfxLoco.second);
+			Wait(5);
+		}
 	}
 
 	void MaerklinCANCommon::RequestLoks()
@@ -430,9 +540,9 @@ namespace Hardware { namespace Protocols
 		const CanHash receivedHash = ParseHash(buffer);
 		if (receivedHash == hash)
 		{
-			uint16_t deviceType = Utils::Integer::DataBigEndianToShort(buffer + 11);
 			if (command == CanCommandPing && response)
 			{
+				uint16_t deviceType = Utils::Integer::DataBigEndianToShort(buffer + 11);
 				if (deviceType == CanDeviceCs2Main)
 				{
 					hasCs2Main = true;
@@ -449,6 +559,18 @@ namespace Hardware { namespace Protocols
 		{
 			switch (command)
 			{
+				case CanCommandDiscovery:
+					ParseResponseDiscovery(buffer);
+					return;
+
+				case CanCommandMfxBind:
+					ParseResponseMfxBind(buffer);
+					return;
+
+				case CanCommandMfxVerify:
+					ParseResponseMfxVerify(buffer);
+					return;
+
 				case CanCommandS88Event:
 					ParseResponseS88Event(buffer);
 					return;
@@ -459,6 +581,10 @@ namespace Hardware { namespace Protocols
 
 				case CanCommandPing:
 					ParseResponsePing(buffer);
+					return;
+
+				case CanCommandBootloaderCan:
+					ParseResponseBootloaderCan(buffer);
 					return;
 
 				case CanCommandLocoSpeed:
@@ -488,6 +614,18 @@ namespace Hardware { namespace Protocols
 				ParseCommandSystem(buffer);
 				return;
 
+			case CanCommandDiscovery:
+				ParseResponseDiscovery(buffer);  // FIXME: This is a response, not a command. The function name is misleading.
+				return;
+
+			case CanCommandMfxBind:
+				ParseResponseMfxBind(buffer); // FIXME: This is a response, not a command. The function name is misleading.
+				return;
+
+			case CanCommandMfxVerify:
+				ParseResponseMfxVerify(buffer); // FIXME: This is a response, not a command. The function name is misleading.
+				return;
+
 			case CanCommandRequestConfigData:
 				ParseCommandRequestConfigData(buffer);
 				return;
@@ -501,36 +639,303 @@ namespace Hardware { namespace Protocols
 				return;
 
 			case CanCommandAccessory:
-				if (isCs2Main)
+				if (isCs2MainEmulation)
 				{
 					ParseCommandAccessory(buffer);
 				}
 				return;
 
 			case CanCommandLocoSpeed:
-				if (isCs2Main)
+				if (isCs2MainEmulation)
 				{
 					ParseCommandLocoSpeed(buffer);
 				}
 				return;
 
 			case CanCommandLocoDirection:
-				if (isCs2Main)
+				if (isCs2MainEmulation)
 				{
 					ParseCommandLocoDirection(buffer);
 				}
 				return;
 
 			case CanCommandLocoFunction:
-				if (isCs2Main)
+				if (isCs2MainEmulation)
 				{
 					ParseCommandLocoFunction(buffer);
 				}
 				return;
 
+			case CanCommandBootloaderCan:
+				ParseCommandBootloaderCan(buffer);
+				return;
+
 			default:
 				return;
 		}
+	}
+
+	static string MaerklinCANResponseString(const unsigned char response)
+	{
+		return response ? "response" : "command";
+	}
+
+	static string MaerklinCANHeaderDetails(const unsigned char* const buffer)
+	{
+		return "type=" + MaerklinCANResponseString(buffer[1] & 0x01)
+			+ ", hash=0x" + Utils::Integer::IntegerToHex(Utils::Integer::DataBigEndianToShort(buffer + 2), 4)
+			+ ", dlc=" + std::to_string(buffer[4]);
+	}
+
+	static string MaerklinCANDiscoveryProtocol(const uint8_t protocol)
+	{
+		if (protocol <= 32)
+		{
+			return "mfx programming track range=" + std::to_string(protocol);
+		}
+		if (protocol >= 64 && protocol <= 96)
+		{
+			return "mfx main track range=" + std::to_string(protocol);
+		}
+
+		switch (protocol)
+		{
+			case 33:
+				return "MM2 programming track discovery 20 kHz";
+
+			case 34:
+				return "MM2 programming track discovery 40 kHz";
+
+			case 35:
+				return "DCC programming track short address read";
+
+			case 36:
+				return "DCC programming track long address read";
+
+			case 37:
+				return "DCC programming track discovery";
+
+			case 38:
+				return "SX1 programming track address read";
+
+			case 39:
+				return "SX1 programming track discovery";
+
+			case 98:
+				return "MM2 main track invalid";
+
+			case 99:
+				return "DCC main track invalid short address read";
+
+			case 100:
+				return "DCC main track invalid long address read";
+
+			case 101:
+				return "SX1 main track invalid address read";
+
+			case 102:
+				return "SX1 main track invalid discovery";
+		}
+		return "unknown protocol/range=" + std::to_string(protocol);
+	}
+
+	void MaerklinCANCommon::ParseResponseDiscovery(const unsigned char* const buffer)
+	{
+		const CanLength length = ParseLength(buffer);
+		string details = MaerklinCANHeaderDetails(buffer);
+
+		switch (length)
+		{
+			case 0:
+				details += ", form=1, discovery=all protocols";
+				break;
+
+			case 1:
+				details += ", form=2, " + MaerklinCANDiscoveryProtocol(buffer[5]);
+				break;
+
+			case 5:
+			case 6:
+			{
+				const uint8_t protocol = buffer[9];
+				const uint32_t id = Utils::Integer::DataBigEndianToInt(buffer + 5);
+				details += ", form=3, " + MaerklinCANDiscoveryProtocol(protocol);
+				if (MaerklinCANDiscoveryIsMfx(protocol))
+				{
+					details += ", mfxUid=0x" + Utils::Integer::IntegerToHex(id, 8);
+				}
+				else
+				{
+					Address address;
+					Protocol parsedProtocol;
+					LocoType type;
+					ParseAddressProtocol(id, address, parsedProtocol, type);
+					details += ", locId=0x" + Utils::Integer::IntegerToHex(id, 8)
+						+ ", protocol=" + Utils::Utils::ProtocolToString(parsedProtocol)
+						+ ", address=" + std::to_string(address);
+				}
+				if (length == 6)
+				{
+					details += ", ask=0x" + Utils::Integer::IntegerToHex(buffer[10], 2)
+						+ " (" + std::to_string(buffer[10]) + ")";
+				}
+				break;
+			}
+
+			default:
+				details += ", unsupported discovery length";
+				break;
+		}
+		logger->Debug(Languages::TextMaerklinCANFrameReceived, "Discovery", details);
+		// DLC 6 contains an intermediate ASK; only DLC 5 reports a complete UID.
+		if (!isCs2MainEmulation || (length != 5))
+		{
+			return;
+		}
+
+		const MfxUid mfxUid = ParseUid(buffer);
+		logger->Info(Languages::TextMfxLocoDetected, Utils::Integer::IntegerToHex(mfxUid, 8));
+
+		const Address mfxSid = RegisterMfxDiscovery(mfxUid);
+		SendMfxBind(mfxUid, mfxSid);
+	}
+
+	Address MaerklinCANCommon::RegisterMfxDiscovery(const MfxUid mfxUid)
+	{
+		const DataModel::LocoConfig loco = manager->GetLocoByMfxUid(mfxUid);
+		const Address sid = (loco.GetType() != LocoTypeLoco ? manager->GetFreeMfxSid() : loco.GetAddress());
+		pendingMfxBindings[mfxUid] = sid;
+		return sid;
+	}
+
+	bool MaerklinCANCommon::IsPendingMfxBinding(const MfxUid mfxUid, const Address sid) const
+	{
+		const std::map<MfxUid,Address>::const_iterator pending = pendingMfxBindings.find(mfxUid);
+		return ((pending != pendingMfxBindings.end()) && (pending->second == sid));
+	}
+
+	void MaerklinCANCommon::SendMfxBind(const MfxUid mfxUid, const Address mfxSid)
+	{
+		unsigned char sendBuffer[CANCommandBufferLength];
+		CreateCommandHeader(sendBuffer, CanCommandMfxBind, CanResponseCommand, 6);
+		Utils::Integer::IntToDataBigEndian(mfxUid, sendBuffer + 5);
+		Utils::Integer::ShortToDataBigEndian(mfxSid, sendBuffer + 9);
+		SendInternal(sendBuffer);
+		logger->Debug(Languages::TextMfxBindSent, Utils::Integer::IntegerToHex(mfxUid, 8), mfxSid);
+	}
+
+	void MaerklinCANCommon::ParseResponseMfxBind(const unsigned char* const buffer)
+	{
+		string details = MaerklinCANHeaderDetails(buffer);
+		if (ParseLength(buffer) == 6)
+		{
+			const uint32_t uid = Utils::Integer::DataBigEndianToInt(buffer + 5);
+			const uint16_t sid = Utils::Integer::DataBigEndianToShort(buffer + 9);
+			details += ", mfxUid=0x" + Utils::Integer::IntegerToHex(uid, 8)
+				+ ", mfxSid=0x" + Utils::Integer::IntegerToHex(sid, 4)
+				+ " (" + std::to_string(sid) + ")";
+		}
+		else
+		{
+			details += ", unsupported bind length";
+		}
+		logger->Debug(Languages::TextMaerklinCANFrameReceived, "MFX Bind", details);
+
+		if (!isCs2MainEmulation || ParseLength(buffer) != 6)
+		{
+			return;
+		}
+		const MfxUid mfxUid = ParseUid(buffer);
+		const Address mfxSid = Utils::Integer::DataBigEndianToShort(buffer + 9);
+		if (!IsPendingMfxBinding(mfxUid, mfxSid))
+		{
+			return;
+		}
+
+		SendMfxVerify(mfxUid, mfxSid);
+	}
+
+	void MaerklinCANCommon::SendMfxVerify(const MfxUid mfxUid, const Address mfxSid)
+	{
+		unsigned char sendBuffer[CANCommandBufferLength];
+		CreateCommandHeader(sendBuffer, CanCommandMfxVerify, CanResponseCommand, 6);
+		Utils::Integer::IntToDataBigEndian(mfxUid, sendBuffer + 5);
+		Utils::Integer::ShortToDataBigEndian(mfxSid, sendBuffer + 9);
+		SendInternal(sendBuffer);
+		logger->Debug(Languages::TextMfxVerifySent, Utils::Integer::IntegerToHex(mfxUid, 8), mfxSid);
+	}
+
+	void MaerklinCANCommon::ParseResponseMfxVerify(const unsigned char* const buffer)
+	{
+		const CanLength length = ParseLength(buffer);
+		string details = MaerklinCANHeaderDetails(buffer);
+		if (length == 6 || length == 7)
+		{
+			const uint32_t uid = Utils::Integer::DataBigEndianToInt(buffer + 5);
+			const uint16_t sid = Utils::Integer::DataBigEndianToShort(buffer + 9);
+			details += ", mfxUid=0x" + Utils::Integer::IntegerToHex(uid, 8)
+				+ ", mfxSid=0x" + Utils::Integer::IntegerToHex(sid, 4)
+				+ " (" + std::to_string(sid) + ")";
+			if (ParseResponse(buffer) == CanResponseResponse)
+			{
+				details += sid == 0 ? ", result=negative" : ", result=positive";
+			}
+			if (length == 7)
+			{
+				details += ", ask=0x" + Utils::Integer::IntegerToHex(buffer[11], 2);
+			}
+		}
+		else
+		{
+			details += ", unsupported verify length";
+		}
+		logger->Debug(Languages::TextMaerklinCANFrameReceived, "MFX Verify", details);
+		if (!isCs2MainEmulation
+			|| (ParseResponse(buffer) != CanResponseResponse)
+			|| ((length != 6) && (length != 7)))
+		{
+			return;
+		}
+
+		const MfxUid mfxUid = ParseUid(buffer);
+		const Address mfxSid = Utils::Integer::DataBigEndianToShort(buffer + 9);
+		Address bindSid = AddressNone;
+		{
+			const std::lock_guard<std::mutex> lock(pendingMfxVerificationsMutex);
+			const std::map<MfxUid,Address>::iterator pending = pendingMfxVerifications.find(mfxUid);
+			if ((pending != pendingMfxVerifications.end())
+				&& ((mfxSid == AddressNone) || (pending->second == mfxSid)))
+			{
+				if (mfxSid == AddressNone)
+				{
+					bindSid = pending->second;
+				}
+				// Consume the initial verification before binding: never retry a failed post-bind verification.
+				pendingMfxVerifications.erase(pending);
+			}
+		}
+		if (mfxSid == AddressNone)
+		{
+			if (bindSid != AddressNone)
+			{
+				pendingMfxBindings[mfxUid] = bindSid;
+				SendMfxBind(mfxUid, bindSid);
+			}
+			else
+			{
+				pendingMfxBindings.erase(mfxUid);
+			}
+			return;
+		}
+		if (!IsPendingMfxBinding(mfxUid, mfxSid))
+		{
+			return;
+		}
+
+		pendingMfxBindings.erase(mfxUid);
+
+		// Request reading the MFX data for the newly bound locomotive
+		ReadMfxDecoder(mfxSid, mfxUid);
 	}
 
 	void MaerklinCANCommon::ParseCommandSystem(const unsigned char* const buffer)
@@ -540,7 +945,7 @@ namespace Hardware { namespace Protocols
 			return;
 		}
 	CanSubCommand subcmd = ParseSubCommand(buffer);
-		const ControlType controlType = isCs2Main ? ControlTypeInternal : ControlTypeHardware;
+		const ControlType controlType = isCs2MainEmulation ? ControlTypeInternal : ControlTypeHardware;
 		switch (subcmd)
 		{
 			case CanSubCommandStop:
@@ -551,6 +956,10 @@ namespace Hardware { namespace Protocols
 			case CanSubCommandGo:
 				// system go
 				manager->Booster(controlType, BoosterStateGo);
+				return;
+
+			case CanSubCommandMfxCounter:
+				// we ignore mfx counter
 				return;
 		}
 	}
@@ -723,59 +1132,276 @@ namespace Hardware { namespace Protocols
 
 	void MaerklinCANCommon::ParseCommandPing(const unsigned char* const buffer)
 	{
-		if ((buffer[4] == 8) && (Utils::Integer::DataBigEndianToInt(buffer + 5) != uid))
+		if ((ParseLength(buffer) == 8) && (Utils::Integer::DataBigEndianToInt(buffer + 5) != uid))
 		{
 			return;
 		}
 		unsigned char sendBuffer[CANCommandBufferLength];
 		CreateCommandHeader(sendBuffer, CanCommandPing, CanResponseResponse, 8);
 		Utils::Integer::IntToDataBigEndian(uid, sendBuffer + 5);
-		// version 4.3
-		sendBuffer[9] = 4;
-		sendBuffer[10] = 3;
+
+		// CS2 version to emulate
+		sendBuffer[9] = EmulateCS2VersionMajor;
+		sendBuffer[10] = EmulateCS2VersionMinor;
+
 		// CS2 device type: Main = 0xffff, Secondary = 0xfff0
 		sendBuffer[11] = 0xff;
-		sendBuffer[12] = isCs2Main ? 0xff : 0xf0;
+		sendBuffer[12] = isCs2MainEmulation ? 0xff : 0xf0;
 		SendInternal(sendBuffer);
+		logger->Debug(Languages::TextSendingPingResponse, Utils::Integer::IntegerToHex(uid, 8),  Languages::GetText(isCs2MainEmulation ? Languages::TextCS2MainDevice : Languages::TextCS2SecondaryDevice));
+	}
+
+	void MaerklinCANCommon::ParseCommandBootloaderCan(const unsigned char* const buffer)
+	{
+		if (ParseLength(buffer) != 0)
+		{
+			return;
+		}
+
+	}
+
+	void MaerklinCANCommon::ParseResponseBootloaderCan(const unsigned char* const buffer)
+	{
+		if (ParseLength(buffer) != 8)
+		{
+			return;
+		}
+
+		const uint16_t deviceType = Utils::Integer::DataBigEndianToShort(buffer + 11);
+		const string hash = Utils::Integer::IntegerToHex(Utils::Integer::DataBigEndianToShort(buffer + 2));
+		const unsigned char deviceId = buffer[8];
+		const unsigned char majorVersion = buffer[9];
+		const unsigned char minorVersion = buffer[10];
+		logger->Debug(Languages::TextBootloaderCanUpdateRequest, DeviceTypeAsString(deviceType), hash, deviceId, majorVersion, minorVersion);
+
+		// answer with the same UID is required to satisfy the bootloader
+		unsigned char sendBuffer[CANCommandBufferLength];
+		CreateCommandHeader(sendBuffer, CanCommandBootloaderCan, CanResponseCommand, 5);
+		std::memcpy(sendBuffer + 5, buffer + 5, 4); // echo back the UID
+		sendBuffer[9] = 0x11; // unknown, but seems to satisfy the bootloader
+		SendInternal(sendBuffer);
+	}
+
+	string MaerklinCANCommon::GetMs2LocoNames(const size_t offset, const size_t count) const
+	{
+		const std::map<string,LocoID> locoIds = manager->LocoIdsByName();
+		string out("[lokomotive]");
+		size_t index = 0;
+		size_t sent = 0;
+		for (const auto& loco : locoIds)
+		{
+			if (index < offset)
+			{
+				++index;
+				continue;
+			}
+			if (sent >= count)
+			{
+				break;
+			}
+			out += "\nlok\n .nr=" + std::to_string(index);
+			out += "\n .name=" + loco.first;
+			++index;
+			++sent;
+		}
+		out += "\nnumloks\n .wert=" + std::to_string(locoIds.size());
+		return out + "\n";
+	}
+
+	string MaerklinCANCommon::GetMs2LocoInfo(const string& name) const
+	{
+		const DataModel::LocoConfig loco = manager->GetLocoByName(name);
+		if (!loco.IsValid())
+		{
+			return string();
+		}
+
+		uint32_t uid = loco.GetAddress();
+		string protocol;
+		switch (loco.GetProtocol())
+		{
+			case ProtocolMM:
+				protocol = "mm2";
+				break;
+
+			case ProtocolDCC:
+				uid += 0xC000;
+				protocol = "dcc";
+				break;
+
+			case ProtocolMFX:
+				uid += 0x4000;
+				protocol = "mfx";
+				break;
+
+			default:
+				protocol = "unknown";
+				break;
+		}
+
+		string out("[lokomotive]\nlok");
+		out += "\n .uid=0x" + Utils::Integer::IntegerToHex(uid);
+		out += "\n .name=" + loco.GetName();
+		out += "\n .adresse=0x" + Utils::Integer::IntegerToHex(loco.GetAddress());
+		out += "\n .typ=" + protocol;
+		if (loco.GetProtocol() == ProtocolMFX)
+		{
+			out += "\n .mfxsid=0x" + Utils::Integer::IntegerToHex(loco.GetAddress());
+			out += "\n .mfxuid=0x" + Utils::Integer::IntegerToHex(loco.GetMfxUid(), 8);
+		}
+		out += "\n .volume=100";
+		out += "\n .vmax=" + std::to_string(loco.GetMaxSpeed() >> 2); // vmax is 0..255, speed is 0..1023, so divide by 4
+		out += "\n .vmin=1";
+
+		DataModel::LocoFunctionEntry functions[DataModel::NumberOfLocoFunctions];
+		loco.GetFunctionStates(functions);
+		for (DataModel::LocoFunctionNr nr = 0; nr < 16; ++nr)
+		{
+			out += "\n .fkt\n ..nr=";
+			out += std::to_string(nr);
+			out += "\n ..typ=";
+			out += std::to_string(MapLocofunctionRailControlToCs2(nr, functions[nr].icon));
+		}
+		for (DataModel::LocoFunctionNr nr = 16; nr <= DataModel::NumberOfLocoFunctions; ++nr)
+		{
+			out += "\n .fkt2\n ..nr2=";
+			out += std::to_string(nr);
+			out += "\n ..typ2=";
+			out += std::to_string(MapLocofunctionRailControlToCs2(nr, functions[nr].icon));
+		}
+		return out + "\n";
 	}
 
 	void MaerklinCANCommon::ParseCommandRequestConfigData(const unsigned char* const buffer)
 	{
-        if ((buffer[5] == 'l')
-            && (buffer[6] == 'o')
-            && (buffer[7] == 'k')
-            && (buffer[8] == 's')
-            && (buffer[9] == 0x00)
-            && (buffer[10] == 0x00)
-            && (buffer[11] == 0x00)
-            && (buffer[12] == 0x00))
-        {
-            logger->Debug("Received config request: loks");
-            const string dataPlain = manager->GetCs2Lokomotive();
-            SendCompressedFile(dataPlain, buffer + 5);
-        }
-        else if ((buffer[5] == 'm')
-            && (buffer[6] == 'a')
-            && (buffer[7] == 'g')
-            && (buffer[8] == 's')
-            && (buffer[9] == 0x00)
-            && (buffer[10] == 0x00)
-            && (buffer[11] == 0x00)
-            && (buffer[12] == 0x00))
-        {
-            logger->Debug("Received config request: mags");
-            const string dataPlain = manager->GetCs2Magnetartikel();
-            SendCompressedFile(dataPlain, buffer + 5);
-        }
-		else if ((buffer[5] == 'g')
-			&& (buffer[6] == 'b')
-			&& (buffer[7] == 's')
-			&& (buffer[12] == 0x00)) // we need a null here to prevent parsing errors
+		if (!isCs2MainEmulation || ParseLength(buffer) != 8)
 		{
-			if ((buffer[8] == 0x00)
-				&& (buffer[9] == 0x00)
-				&& (buffer[10] == 0x00)
-				&& (buffer[11] == 0x00))
+			return;
+		}
+		const CanHash requestHash = ParseHash(buffer);
+		// The first 8-byte request names the file. Loknamen, lokinfo and version
+		// files need a follow-up frame. Keep each request by sender hash until
+		// its follow-up arrives, then send the configuration.
+		const auto pendingRequest = configRequests.find(requestHash);
+		if (pendingRequest != configRequests.end())
+		{
+			if (pendingRequest->second.type == ConfigRequestVersion)
+			{
+				// Version requests end with eight ASCII 'f' bytes, not 0xff bytes.
+				if (std::memcmp(buffer + 5, "ffffffff", 8) == 0)
+				{
+					const string& request = pendingRequest->second.data;
+					SendUncompressedFile(request.substr(8),
+						reinterpret_cast<const unsigned char*>(request.data()), requestHash);
+				}
+				configRequests.erase(pendingRequest);
+				return;
+			}
+			if (pendingRequest->second.type == ConfigRequestLocoNames)
+			{
+				// The next frame supplies the offset and number of names to send.
+				const string parameters(reinterpret_cast<const char*>(buffer + 5), 8);
+				std::istringstream parameterStream(parameters);
+				size_t offset;
+				size_t count;
+				if (parameterStream >> offset >> count)
+				{
+					const string data = GetMs2LocoNames(offset, count);
+					SendUncompressedFile(data, buffer + 5, requestHash);
+				}
+				configRequests.erase(pendingRequest);
+				return;
+			}
+
+			// The lokinfo name always spans two frames (16 bytes, zero padded),
+			++pendingRequest->second.frames;
+			bool endOfRequest = true;
+			for (size_t i = 0; i < 8; ++i)
+			{
+				if (buffer[5 + i] != 0)
+				{
+					endOfRequest = false;
+					break;
+				}
+			}
+			for (size_t i = 0;
+				i < 8 && buffer[5 + i] != 0 && pendingRequest->second.data.size() < 255;
+				++i)
+			{
+				pendingRequest->second.data += static_cast<char>(buffer[5 + i]);
+			}
+			if ((endOfRequest) || (pendingRequest->second.frames >= 2))
+			{
+				const string data = GetMs2LocoInfo(pendingRequest->second.data);
+				SendUncompressedFile(data, buffer + 5, requestHash);
+				configRequests.erase(pendingRequest);
+			}
+			return;
+		}
+
+		if (std::memcmp(buffer + 5, "loknamen", 8) == 0)
+		{
+			configRequests.emplace(requestHash, ConfigRequest{ConfigRequestLocoNames, string(), 0});
+			return;
+		}
+		if (std::memcmp(buffer + 5, "lokinfo\0", 8) == 0)
+		{
+			configRequests.emplace(requestHash, ConfigRequest{ConfigRequestLocoInfo, string(), 0});
+			return;
+		}
+		if (std::memcmp(buffer + 5, "ldbver\0\0", 8) == 0)
+		{
+			const std::time_t now = std::time(nullptr);
+			std::tm localTime = {};
+			localtime_r(&now, &localTime);
+			string data(" .version=16"); // FIXME: this is the version of the loco database, but we don't have a way to get it from the DataModel, so just return 16 for now
+			data += "\n .monat=" + std::to_string(localTime.tm_mon + 1);
+			data += "\n .jahr=" + std::to_string(localTime.tm_year + 1900);
+			data += "\n .anzahl=" + std::to_string(manager->NumberOfLocos());
+			configRequests.emplace(requestHash, ConfigRequest{ConfigRequestVersion,
+				string(reinterpret_cast<const char*>(buffer + 5), 8) + data + "\n", 0});
+			return;
+		}
+
+		struct VersionFile
+		{
+			unsigned char name[8];
+			const char* data;
+		};
+		static const VersionFile versionFiles[] =
+		{
+			{{'l', 'a', 'n', 'g', 'v', 'e', 'r', 0x00}, " .vhigh=4\n .vlow=1\n .bytes=68223\n"},
+			{{'m', 'f', 'x', 'v', 'e', 'r', 0x00, 0x00}, " .vhigh=0\n .vlow=3\n .bytes=1902\n"},
+			{{'m', 'f', 'x', 'b', 'v', 'e', 'r', 0x00}, " .vhigh=0\n .vlow=3\n .bytes=772\n"},
+			{{'m', 's', '2', 'v', 'e', 'r', 0x00, 0x00}, " .vhigh=4\n .vlow=1\n .bytes=92932\n"},
+			{{'m', 's', '2', 'x', 'v', 'e', 'r', 0x00}, " .vhigh=4\n .vlow=1\n .bytes=155003\n"},
+			{{'m', 's', '2', 'y', 'v', 'e', 'r', 0x00}, " .vhigh=4\n .vlow=1\n .bytes=122880\n"},
+			{{'g', 'b', '2', 'v', 'e', 'r', 0x00, 0x00}, " .vhigh=1\n .vlow=62\n .bytes=26648\n"}
+		};
+		for (const VersionFile& versionFile : versionFiles)
+		{
+			if (std::memcmp(buffer + 5, versionFile.name, 8) == 0)
+			{
+				configRequests.emplace(requestHash, ConfigRequest{ConfigRequestVersion,
+					string(reinterpret_cast<const char*>(buffer + 5), 8) + versionFile.data, 0});
+				return;
+			}
+		}
+
+		if (std::memcmp(buffer + 5, "loks\0\0\0\0", 8) == 0)
+		{
+			const string dataPlain = manager->GetCs2Lokomotive();
+			SendCompressedFile(dataPlain, buffer + 5);
+		}
+		else if (std::memcmp(buffer + 5, "mags\0\0\0\0", 8) == 0)
+		{
+			const string dataPlain = manager->GetCs2Magnetartikel();
+			SendCompressedFile(dataPlain, buffer + 5);
+		}
+		else if (std::memcmp(buffer + 5, "gbs", 3) == 0
+			&& buffer[12] == 0x00) // we need a null here to prevent parsing errors
+		{
+			if (std::memcmp(buffer + 5, "gbs\0\0\0\0\0", 8) == 0)
 			{
 				const string dataPlain = manager->GetCs2GBS();
 				SendCompressedFile(dataPlain, buffer + 5);
@@ -788,14 +1414,7 @@ namespace Hardware { namespace Protocols
 				SendCompressedFile(dataPlain, buffer + 5);
 			}
 		}
-		else if ((buffer[5] == 'f')
-			&& (buffer[6] == 's')
-			&& (buffer[7] == 0x00)
-			&& (buffer[8] == 0x00)
-			&& (buffer[9] == 0x00)
-			&& (buffer[10] == 0x00)
-			&& (buffer[11] == 0x00)
-			&& (buffer[12] == 0x00))
+		else if (std::memcmp(buffer + 5, "fs\0\0\0\0\0\0", 8) == 0)
 		{
 			// we send an empty configuration
 			const string dataPlain = "[fahrstrassen]\nversion\n .minor=4\n";
@@ -806,8 +1425,39 @@ namespace Hardware { namespace Protocols
 	void MaerklinCANCommon::SendCompressedFile(const string& dataPlain, const unsigned char* fileName)
 	{
 		logger->Debug(dataPlain);
-		const uint32_t dataPlainSize = dataPlain.size();
+		const uint32_t dataPlainSize = static_cast<uint32_t>(dataPlain.size());
+		const string dataCompressed = ZLib::Compress(dataPlain);
+		const uint32_t dataCompressedSize = static_cast<uint32_t>(dataCompressed.size());
+		const uint32_t dataSize = dataCompressedSize + 4;
 
+		// Keep the historical compressed-file padding, including an extra block
+		// when the data size is already a multiple of 8.
+		const uint32_t dataToSendSize = (dataSize + 8) & 0xFFFFFFF8;
+		vector<unsigned char> dataToSend(dataToSendSize, 0);
+		Utils::Integer::IntToDataBigEndian(dataPlainSize, dataToSend.data());
+		std::memcpy(dataToSend.data() + 4, dataCompressed.data(), dataCompressedSize);
+
+		SendFile(dataToSend, dataSize, fileName);
+	}
+
+	void MaerklinCANCommon::SendUncompressedFile(const string& data,
+		const unsigned char* fileName,
+		const CanHash destinationHash)
+	{
+		logger->Debug(data);
+		const uint32_t dataSize = static_cast<uint32_t>(data.size());
+		const uint32_t dataToSendSize = (dataSize + 7) & 0xFFFFFFF8;
+		vector<unsigned char> dataToSend(dataToSendSize, 0);
+		std::memcpy(dataToSend.data(), data.data(), dataSize);
+
+		SendFile(dataToSend, dataSize, fileName, &destinationHash);
+	}
+
+	void MaerklinCANCommon::SendFile(const vector<unsigned char>& data,
+		const uint32_t dataSize,
+		const unsigned char* fileName,
+		const CanHash* destinationHash)
+	{
 		unsigned char sendBuffer[CANCommandBufferLength];
 		if (fileName)
 		{
@@ -815,44 +1465,35 @@ namespace Hardware { namespace Protocols
 			CreateCommandHeader(sendBuffer, CanCommandRequestConfigData, CanResponseResponse, 8);
 			Utils::Utils::Copy8Bytes(fileName, sendBuffer + 5);
 			SendInternal(sendBuffer);
+
+			// The MS2 misses the first data packet if it is sent immediately.
+			Utils::Utils::SleepForMilliseconds(50);
 		}
 
-		const string dataCompressed = ZLib::Compress(dataPlain);
-		const unsigned char* const dataCompressedPtr = reinterpret_cast<const unsigned char*>(dataCompressed.c_str());
-		const uint32_t dataCompressedSize = dataCompressed.size();
-
-		// prepare data
-		const uint32_t dataToSendSize = (4 + dataCompressedSize + 8) & 0xFFFFFFF8;
-		unsigned char* const dataToSend = reinterpret_cast<unsigned char*>(malloc(dataToSendSize));
-
-		// set last 8 bytes to 0 (fill up last data packet)
-		const uint64_t eightBytes = 0;
-		Utils::Utils::Copy8Bytes(&eightBytes, dataToSend + dataToSendSize - 8);
-
-		// set first 4 bytes to length of uncompressed data size
-		Utils::Integer::IntToDataBigEndian(dataPlainSize, dataToSend);
-
-		// copy compressed data to out buffer
-		std::memcpy(dataToSend + 4, dataCompressedPtr, dataCompressedSize);
-
-		const CanFileCrc crc = CalcCrc(dataToSend, dataToSendSize);
+		const CanFileCrc crc = CalcCrc(data.data(), data.size());
 
 		// send first data packet
 		CreateCommandHeader(sendBuffer, CanCommandConfigData, CanResponseCommand, 6);
-		Utils::Integer::IntToDataBigEndian(dataCompressedSize + 4, sendBuffer + 5);
+		if (destinationHash)
+		{
+			Utils::Integer::ShortToDataBigEndian(*destinationHash, sendBuffer + 2);
+		}
+		Utils::Integer::IntToDataBigEndian(dataSize, sendBuffer + 5);
 		Utils::Integer::ShortToDataBigEndian(crc, sendBuffer + 9);
 		SendInternal(sendBuffer);
 
 		// send following data packets
 		CreateCommandHeader(sendBuffer, CanCommandConfigData, CanResponseCommand, 8);
-		for(size_t sent = 0; sent < dataToSendSize; sent += 8)
+		if (destinationHash)
 		{
-			Utils::Utils::Copy8Bytes(dataToSend + sent, sendBuffer + 5);
+			Utils::Integer::ShortToDataBigEndian(*destinationHash, sendBuffer + 2);
+		}
+		for(size_t sent = 0; sent < data.size(); sent += 8)
+		{
+			Utils::Utils::Copy8Bytes(data.data() + sent, sendBuffer + 5);
 			Utils::Utils::SleepForMilliseconds(2); // do not overload CS2 with too much data
 			SendInternal(sendBuffer);
 		}
-
-		free(dataToSend);
 	}
 
 	void MaerklinCANCommon::DeleteCanFile(MaerklinCANCommon::CanFile* canFile)
@@ -866,7 +1507,7 @@ namespace Hardware { namespace Protocols
 			return;
 		}
 		free(canFile->data);
-		canFiles.erase(static_cast<vector<Hardware::Protocols::MaerklinCANCommon::CanFile>::iterator>(canFile));
+		canFiles.erase(canFiles.begin() + (canFile - canFiles.data()));
 	}
 
 	struct MaerklinCANCommon::CanFile* MaerklinCANCommon::GetCanFile(const CanHash canHash)
@@ -1006,66 +1647,32 @@ namespace Hardware { namespace Protocols
 		{
 			return;
 		}
-		CvNumber cv = Utils::Integer::DataBigEndianToShort(buffer + 9);
-		CvValue value = buffer[11];
-		logger->Info(Languages::TextProgramReadValue, cv, value);
+		const CvNumber cv = Utils::Integer::DataBigEndianToShort(buffer + 9);
+		const CvValue value = buffer[11];
+		Address address;
+		Protocol protocol;
+		LocoType type;
+		ParseAddressProtocol(buffer, address, protocol, type);
+		logger->Info(Languages::TextProgramReadMfxValue, cv & 0x3FF, cv >> 10, value);
+		if ((protocol == ProtocolMFX) && ParseMfxCVValue(address, cv, value))
+		{
+			return;
+		}
 		manager->ProgramValue(cv, value);
 	}
 
 	void MaerklinCANCommon::ParseResponsePing(const unsigned char* const buffer)
 	{
 		const uint16_t deviceType = Utils::Integer::DataBigEndianToShort(buffer + 11);
-		char* deviceString = nullptr;
-		switch (deviceType)
+		if (deviceType == CanDeviceCs2Main)
 		{
-			case CanDeviceGfp:
-				deviceString = const_cast<char*>("Gleisformat Prozessor");
-				break;
-
-			case CanDeviceGleisbox:
-			case CanDeviceGleisbox_2:
-				deviceString = const_cast<char*>("Gleisbox");
-				break;
-
-			case CanDeviceConnect6021:
-				deviceString = const_cast<char*>("Connect 6021");
-				break;
-
-			case CanDeviceMs2:
-			case CanDeviceMs2_2:
-			case CanDeviceMs2_3:
-			case CanDeviceMs2_4:
-				deviceString = const_cast<char*>("MS2");
-				break;
-
-			case CanDeviceWireless:
-				deviceString = const_cast<char*>("Wireless");
-				break;
-
-			case CanDeviceCs2Main:
-				deviceString = const_cast<char*>("CS2 Main");
-				hasCs2Main = true;
-				break;
-
-			case CanDeviceCs2Secondary:
-			case CanDeviceCs2Secondary_2:
-				deviceString = const_cast<char*>("CS2 Secondary");
-				break;
-
-			case CanDeviceLinkS88:
-				deviceString = const_cast<char*>("Link S88");
-				hasCs2Main = true;
-				break;
-
-			default:
-				deviceString = const_cast<char*>("unknown");
-				break;
+			hasCs2Main = true;
 		}
 		const string hash = Utils::Integer::IntegerToHex(Utils::Integer::DataBigEndianToShort(buffer + 2));
 		const unsigned char deviceId = buffer[8];
 		const unsigned char majorVersion = buffer[9];
 		const unsigned char minorVersion = buffer[10];
-		logger->Debug(Languages::TextDeviceOnCanBus, deviceString, hash, deviceId, majorVersion, minorVersion);
+		logger->Debug(Languages::TextDeviceOnCanBus, DeviceTypeAsString(deviceType), hash, deviceId, majorVersion, minorVersion);
 	}
 
 	bool MaerklinCANCommon::ParseCs2FileKeyValue(const string& line, string& key, string& value)
@@ -1219,6 +1826,10 @@ namespace Hardware { namespace Protocols
 				cacheEntry.SetProtocol(protocol);
 				cacheEntry.SetType(type);
 				logger->Info(Languages::TextCs2MainLocoProtocolAddress, Utils::Utils::ProtocolToString(protocol), address);
+			}
+			else if (key.compare("mfxuid") == 0)
+			{
+				cacheEntry.SetMfxUid(static_cast<CanUid>(Utils::Integer::HexToInteger(value)));
 			}
 			else if ((key.compare("funktionen") == 0)
 				|| (key.compare("funktionen_2") == 0)

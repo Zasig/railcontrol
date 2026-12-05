@@ -1,7 +1,7 @@
 /*
 RailControl - Model Railway Control Software
 
-Copyright (c) 2017-2025 by Teddy / Dominik Mahrer - www.railcontrol.org
+Copyright (c) 2017-2026 by Teddy / Dominik Mahrer - www.railcontrol.org
 
 RailControl is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -18,22 +18,27 @@ along with RailControl; see the file LICENCE. If not see
 <http://www.gnu.org/licenses/>.
 */
 
+#include <cerrno>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 
 #include "Network/Select.h"
 #include "Network/Serial.h"
+#include "Utils/Network.h"
+#include "Utils/Utils.h"
 
 namespace Network
 {
 	void Serial::Init()
 	{
-		fileHandle = open(tty.c_str(), O_RDWR | O_NOCTTY);
+		fileHandle = open(tty.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
 		if (!IsConnected())
 		{
 			logger->Error(Languages::TextUnableToOpenSerial, tty);
 			return;
 		}
+		Utils::Network::SetCloseOnExec(fileHandle);
 
 		struct termios options;
 		options.c_cflag = 0;
@@ -94,19 +99,103 @@ namespace Network
 		options.c_cflag |= CLOCAL;  // ignore control lines
 		options.c_cflag |= CREAD;   // enable receiver
 		tcsetattr(fileHandle, TCSANOW, &options); // store options
-
 		ClearBuffers();
 	}
 
 	void Serial::Close()
 	 {
-		if (!IsConnected())
+		std::lock_guard<std::mutex> Guard(fileHandleMutex);
+		if (fileHandle == -1)
 		{
 			return;
 		}
 		close(fileHandle);
 		fileHandle = -1;
 	 }
+
+	ssize_t Serial::Send(const unsigned char* data, const size_t size)
+	{
+		int sendFileHandle;
+		{
+			std::lock_guard<std::mutex> Guard(fileHandleMutex);
+			if (fileHandle == -1)
+			{
+				errno = ENOTCONN;
+				return -1;
+			}
+			sendFileHandle = fileHandle;
+		}
+
+		if (sendFileHandle >= FD_SETSIZE)
+		{
+			errno = EINVAL;
+			return -1;
+		}
+
+		size_t written = 0;
+		while (written < size)
+		{
+			// With hardware flow control write() may block forever (e.g. on Cygwin even with O_NONBLOCK)
+			// if the other side does not assert CTS. So check CTS before writing.
+			if ((hardwareFlowControl) && (!WaitForClearToSend(sendFileHandle)))
+			{
+				errno = ETIMEDOUT;
+				return -1;
+			}
+
+			fd_set set;
+			FD_ZERO(&set);
+			FD_SET(sendFileHandle, &set);
+			struct timeval tvTimeout;
+			tvTimeout.tv_sec = 0;
+			tvTimeout.tv_usec = 100000;
+
+			ssize_t ret = TEMP_FAILURE_RETRY(select(sendFileHandle + 1, NULL, &set, NULL, &tvTimeout));
+			if (ret < 0)
+			{
+				return -1;
+			}
+			if (ret == 0)
+			{
+				errno = ETIMEDOUT;
+				return -1;
+			}
+
+			ret = write(sendFileHandle, data + written, size - written);
+			if (ret < 0)
+			{
+				return -1;
+			}
+			if (ret == 0)
+			{
+				errno = EIO;
+				return -1;
+			}
+			written += ret;
+		}
+
+		return written;
+	}
+
+	bool Serial::WaitForClearToSend(const int sendFileHandle)
+	{
+		const unsigned int MaxWaitCycles = 10; // 10 * 100ms = 1s
+		for (unsigned int waitCycle = 0; waitCycle < MaxWaitCycles; ++waitCycle)
+		{
+			int status = 0;
+			if (ioctl(sendFileHandle, TIOCMGET, &status) == -1)
+			{
+				// status of modem lines not available, do not block sending
+				return true;
+			}
+			if ((status & TIOCM_CTS) != 0)
+			{
+				return true;
+			}
+			Utils::Utils::SleepForMilliseconds(100);
+		}
+		return false;
+	}
 
 	bool Serial::Receive(std::string& data, const size_t maxData, const unsigned int timeoutS, const unsigned int timeoutUS)
 	{
@@ -124,23 +213,37 @@ namespace Network
 
 	ssize_t Serial::Receive(unsigned char* data, const size_t maxData, const unsigned int timeoutS, const unsigned int timeoutUS)
 	{
-		if (!IsConnected())
+		int receiveFileHandle;
+		{
+			std::lock_guard<std::mutex> Guard(fileHandleMutex);
+			if (fileHandle == -1)
+			{
+				return -1;
+			}
+			receiveFileHandle = fileHandle;
+		}
+
+		if (receiveFileHandle >= FD_SETSIZE)
 		{
 			return -1;
 		}
 		fd_set set;
 		FD_ZERO(&set);
-		FD_SET(fileHandle, &set);
+		FD_SET(receiveFileHandle, &set);
 		struct timeval tvTimeout;
 		tvTimeout.tv_sec = timeoutS;
 		tvTimeout.tv_usec = timeoutUS;
 
-		ssize_t ret = TEMP_FAILURE_RETRY(select(FD_SETSIZE, &set, NULL, NULL, &tvTimeout));
+		ssize_t ret = TEMP_FAILURE_RETRY(select(receiveFileHandle + 1, &set, NULL, NULL, &tvTimeout));
 		if (ret <= 0)
 		{
+			if (ret == 0)
+			{
+				errno = ETIMEDOUT;
+			}
 			return -1;
 		}
-		ret = read(fileHandle, data, maxData);
+		ret = read(receiveFileHandle, data, maxData);
 		if (ret <= 0) // FIXME: why not (ret < 0)?
 		{
 			return -1;
