@@ -404,9 +404,18 @@ namespace DataModel
 
 			bool ObjectIsPartOfRoute(const ObjectIdentifier& identifier) const;
 
+			// true if the object is reserved/locked by this route (destination track in automode or a relation at lock)
+			bool LocksObject(const ObjectIdentifier& identifier) const;
+
 		private:
 			bool ReleaseInternal(Logger::Logger* logger, const ObjectIdentifier& locoBaseIdentifier);
 			void ReleaseInternalWithToTrack(Logger::Logger* logger, const ObjectIdentifier& locoBaseIdentifier);
+			void ReleaseRelation(Logger::Logger* logger, Relation* relation, const ObjectIdentifier& locoBaseIdentifier);
+			void ReleaseToTrack(Logger::Logger* logger, const ObjectIdentifier& locoBaseIdentifier);
+			void RollbackReserve(Logger::Logger* logger,
+				const ObjectIdentifier& locoBaseIdentifier,
+				const size_t nrOfReservedRelations,
+				const bool releaseToTrack);
 			static void DeleteRelations(std::vector<DataModel::Relation*>& relations);
 			bool AssignRelations(std::vector<DataModel::Relation*>& relations, const std::vector<DataModel::Relation*>& newRelations);
 

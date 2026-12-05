@@ -197,6 +197,17 @@ namespace DataModel
 		{
 			return false;
 		}
+		// A track that is locked by one of the reserved routes (e.g. a section in a switch area)
+		// must not be released when its feedback gets free, the route still needs it.
+		const ObjectIdentifier trackIdentifier(ObjectTypeTrack, trackID);
+		if (routeFirst && routeFirst->LocksObject(trackIdentifier))
+		{
+			return false;
+		}
+		if (routeSecond && routeSecond->LocksObject(trackIdentifier))
+		{
+			return false;
+		}
 		return true;
 	}
 
