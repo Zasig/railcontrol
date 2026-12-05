@@ -20,7 +20,10 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <deque>
 #include <map>
 #include <mutex>
 
@@ -95,7 +98,11 @@ namespace Hardware { namespace Protocols
 				hash(CalcHash(this->uid)),
 				mfxCounter(0),
 				hasCs2Main(false),
-				isCs2MainEmulation(isCs2MainEmulation)
+				isCs2MainEmulation(isCs2MainEmulation),
+				ms2Detected(false),
+				ms2LocoListRequested(false),
+				ms2LocoListReceived(false),
+				ms2Retries(0)
 			{
 				logger->Debug(Languages::TextMaerklinCanStarting, uid, Utils::Integer::IntegerToHex(hash, 4), Languages::GetOnOff(isCs2MainEmulation));
 			}
@@ -108,6 +115,11 @@ namespace Hardware { namespace Protocols
 			void Parse(const unsigned char* buffer);
 
 			void RequestLoks();
+
+			// MS2 (software >= 3) loco import: the MS2 sends its loco list ("lokliste")
+			// and the data of each loco ("lokinfo") as uncompressed text
+			void RequestMs2LocoList();
+			void Ms2LocoImport();
 
 			void ReceiverInternal();
 
@@ -443,6 +455,11 @@ namespace Hardware { namespace Protocols
 			void ParseCs2FileLocomotivesVersion(std::deque<std::string>& lines);
 			void ParseCs2FileLocomotives(std::deque<std::string>& lines);
 			void ParseCs2File(std::deque<std::string>& lines);
+			void ParseMs2ConfigData(const std::string& text);
+			void ParseMs2LocoList(const std::deque<std::string>& lines);
+			void ParseMs2LocoInfo(const std::deque<std::string>& lines);
+			void RequestNextMs2Loco();
+			void RequestMs2LocoInfo(const std::string& name);
 
 			static const char* DeviceTypeAsString(const uint16_t deviceType);
 
@@ -481,6 +498,15 @@ namespace Hardware { namespace Protocols
 			std::map<MfxUid,Address> pendingMfxBindings;
 			std::mutex pendingMfxVerificationsMutex;
 			std::map<MfxUid,Address> pendingMfxVerifications;
+
+			std::atomic_bool ms2Detected; // true if an MS2 with software >= 3 answered a ping
+			std::atomic_bool ms2LocoListRequested;
+			std::atomic_bool ms2LocoListReceived;
+			std::mutex ms2Mutex;
+			std::deque<std::string> ms2PendingLocos; // locos whose data is not yet requested
+			std::string ms2CurrentLoco; // loco whose data is requested, empty if none
+			unsigned int ms2Retries;
+			std::chrono::steady_clock::time_point ms2LastRequest;
 
 			static const uint8_t EmulateCS2VersionMajor = 4;
 			static const uint8_t EmulateCS2VersionMinor = 3;
