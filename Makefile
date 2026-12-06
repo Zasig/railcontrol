@@ -20,7 +20,7 @@ LIBSAMALGAMATION=-lpthread -ldl -lsqlite3 -lz
 TMPDIR=/tmp/RailControl
 TMPDIRCYGWIN=/RailControl
 
-CXXOBJ= $(patsubst %.cpp,%.o,$(sort Version.cpp $(wildcard *.cpp)) $(wildcard Server/Web/*.cpp Server/CS2/*.cpp Server/Z21/*.cpp DataModel/*.cpp Hardware/*.cpp Hardware/Protocols/*.cpp Logger/*.cpp Network/*.cpp Storage/*.cpp Utils/*.cpp))
+CXXOBJ= $(patsubst %.cpp,%.o,$(sort Version.cpp $(wildcard *.cpp)) $(wildcard Server/Web/*.cpp Server/CS2/*.cpp Server/Z21/*.cpp DataModel/*.cpp Hardware/*.cpp Hardware/Protocols/*.cpp Import/*.cpp Logger/*.cpp Network/*.cpp Storage/*.cpp Utils/*.cpp))
 OBJ=$(CXXOBJ)
 
 SOURCE_DATE_EPOCH?=$(shell date +%s)

@@ -328,6 +328,8 @@ namespace Server { namespace Web
 			void HandleLayerSelector(const std::map<std::string,std::string>& arguments);
 			void HandleFeedbackAdd(const std::map<std::string,std::string>& arguments);
 			void HandleSettingsEdit();
+			void HandleWdpImport();
+			void HandleWdpImportRun(const std::map<std::string, std::string>& arguments, const std::string& postFile);
 			void HandleSettingsSave(const std::map<std::string, std::string>& arguments);
 			void HandleSlaveAdd(const std::map<std::string,std::string>& arguments);
 			void HandleTimestamp(const std::map<std::string,std::string>& arguments);

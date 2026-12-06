@@ -71,6 +71,9 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/ResponseHtmlNotFound.h"
 #include "Server/Web/ResponseHtmlNotImplemented.h"
 #include "Server/Web/WebClient.h"
+#include "Import/WinDigipetImport.h"
+#include "Server/Web/HtmlTagInput.h"
+#include "Server/Web/HtmlTagLabel.h"
 #include "Server/Web/WebClientStatic.h"
 #include "Server/Web/WebServer.h"
 #include "Utils/Integer.h"
@@ -678,6 +681,14 @@ namespace Server { namespace Web
 			else if (cmd.compare("settingssave") == 0)
 			{
 				HandleSettingsSave(arguments);
+			}
+			else if (cmd.compare("wdpimport") == 0)
+			{
+				HandleWdpImport();
+			}
+			else if (cmd.compare("wdpimportrun") == 0)
+			{
+				HandleWdpImportRun(arguments, postFile);
 			}
 			else if (cmd.compare("slaveadd") == 0)
 			{
@@ -3628,6 +3639,83 @@ namespace Server { namespace Web
 		ReplyResponse(ResponseInfo, Languages::TextSettingsSaved);
 	}
 
+	void WebClient::HandleWdpImport()
+	{
+		HtmlTag content;
+		content.AddChildTag(HtmlTag("h1").AddContent(Languages::TextWdpImport).AddId("popup_title"));
+		HtmlTag formContent("form");
+		formContent.AddId("editform");
+		formContent.AddAttribute("enctype", "multipart/form-data");
+		formContent.AddChildTag(HtmlTagInputHidden("cmd", "wdpimportrun"));
+		std::map<ControlID,string> controls = manager.ControlListNames(Hardware::CapabilityLoco);
+		for (auto& control : manager.ControlListNames(Hardware::CapabilityAccessory))
+		{
+			controls[control.first] = control.second;
+		}
+		ControlID controlId = ControlIdNone;
+		formContent.AddChildTag(WebClientStatic::HtmlTagControl(controls, controlId, ""));
+		HtmlTag file("div");
+		file.AddChildTag(HtmlTagLabel(Languages::TextWdpImportFile, "file"));
+		HtmlTagInput fileInput("file", "file", "");
+		fileInput.AddAttribute("accept", ".zip,application/zip");
+		file.AddChildTag(fileInput);
+		formContent.AddChildTag(file);
+		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("locos", Languages::TextWdpImportLocos, "locos", true));
+		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("accessories", Languages::TextWdpImportAccessories, "accessories", true));
+		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("feedbacks", Languages::TextWdpImportFeedbacks, "feedbacks", true));
+		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(formContent));
+		content.AddChildTag(HtmlTagButtonCancel());
+		content.AddChildTag(HtmlTagButtonOK());
+		ReplyHtmlWithHeader(content);
+	}
+
+	void WebClient::HandleWdpImportRun(const map<string, string>& arguments, const string& postFile)
+	{
+		if (postFile.empty())
+		{
+			ReplyResponse(ResponseError, Languages::TextWdpImportNoFile);
+			return;
+		}
+		Import::WinDigipetImport::Options options;
+		options.controlId = Utils::Utils::GetIntegerMapEntry(arguments, "control", ControlIdNone);
+		// unchecked checkboxes are not sent in multipart forms
+		options.locos = Utils::Utils::GetBoolMapEntry(arguments, "locos", false);
+		options.accessories = Utils::Utils::GetBoolMapEntry(arguments, "accessories", false);
+		options.feedbacks = Utils::Utils::GetBoolMapEntry(arguments, "feedbacks", false);
+		Import::WinDigipetImport::Result result;
+		Import::WinDigipetImport importer(manager);
+		const bool ok = importer.Import(postFile, options, result);
+		for (auto& message : result.messages)
+		{
+			logger->Info(Languages::TextWdpImportMessage, message);
+		}
+		string text;
+		if (ok)
+		{
+			text = Logger::Logger::Format(Languages::GetText(Languages::TextWdpImportFinished),
+				result.locosCreated,
+				result.switchesCreated,
+				result.signalsCreated,
+				result.accessoriesCreated,
+				result.feedbacksCreated,
+				result.skipped);
+		}
+		else
+		{
+			text = Logger::Logger::Format(Languages::GetText(Languages::TextWdpImportFailed), result.messages.empty() ? string() : result.messages.back());
+		}
+		const size_t MaxMessages = 15;
+		for (size_t i = 0; i < result.messages.size() && i < MaxMessages; ++i)
+		{
+			text += "<br>" + result.messages[i];
+		}
+		if (result.messages.size() > MaxMessages)
+		{
+			text += "<br>...";
+		}
+		ReplyResponse(ok ? ResponseInfo : ResponseError, text);
+	}
+
 	void WebClient::HandleTimestamp(__attribute__((unused)) const map<string, string>& arguments)
 	{
 #ifdef __CYGWIN__
@@ -4318,6 +4406,7 @@ namespace Server { namespace Web
 		menuConfig.AddClass("menu_config");
 		menuConfig.AddId("menu_config");
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"11,1.5 26,1.5 26,35.5 11,35.5\" fill=\"white\" style=\"stroke:black;stroke-width:1;\"/><polygon points=\"14,4.5 23,4.5 23,8.5 14,8.5\" fill=\"white\" style=\"stroke:black;stroke-width:1;\"/><circle cx=\"15.5\" cy=\"12\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"12\" r=\"1\" fill=\"black\"/><circle cx=\"21.5\" cy=\"12\" r=\"1\" fill=\"black\"/><circle cx=\"15.5\" cy=\"15\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"15\" r=\"1\" fill=\"black\"/><circle cx=\"21.5\" cy=\"15\" r=\"1\" fill=\"black\"/><circle cx=\"15.5\" cy=\"18\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"18\" r=\"1\" fill=\"black\"/><circle cx=\"21.5\" cy=\"18\" r=\"1\" fill=\"black\"/><circle cx=\"15.5\" cy=\"21\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"21\" r=\"1\" fill=\"black\"/><circle cx=\"21.5\" cy=\"21\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"28.5\" r=\"5\" fill=\"black\"/></svg>", "controllist", Languages::TextEditControls));
+		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"6,4 22,4 30,12 30,32 6,32\" stroke=\"black\" fill=\"white\"/><polyline points=\"18,10 18,26\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/><polyline points=\"12,20 18,26 24,20\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/></svg>", "wdpimport", Languages::TextWdpImport));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"0,25 35,25\" fill=\"none\" stroke=\"black\"/><polygon points=\"35,22 6,22 5,19 8,10 35,10\" stroke=\"black\" fill=\"black\"/><polygon points=\"10,12 15,12 15,15 9,15\" fill=\"white\"/><polyline points=\"16,9 20,7 16,5\" stroke=\"black\" fill=\"none\"/><circle cx=\"12\" cy=\"22\" r=\"3\"/><circle cx=\"20\" cy=\"22\" r=\"3\"/></svg>", "locolist", Languages::TextEditLocos));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"0,25 35,25\" fill=\"none\" stroke=\"black\"/><polygon points=\"0,22 0,10 12,10 15,19 14,22\" stroke=\"black\" fill=\"black\"/><polygon points=\"10,12 11,15 5,15 5,12\" fill=\"white\"/><polyline points=\"8,9 4,7 8,5\" stroke=\"black\" fill=\"none\"/><circle cx=\"8\" cy=\"22\" r=\"3\"/><circle cx=\"0\" cy=\"22\" r=\"3\"/><polygon points=\"35,22 21,22 20,19 23,10 35,10\" stroke=\"black\" fill=\"black\"/><polygon points=\"25,12 30,12 30,15 24,15\" fill=\"white\"/><polyline points=\"27,9 31,7 27,5\" stroke=\"black\" fill=\"none\"/><circle cx=\"27\" cy=\"22\" r=\"3\"/><circle cx=\"35\" cy=\"22\" r=\"3\"/><polyline points=\"0,20 35,20\" fill=\"none\" stroke=\"black\"/></svg>", "multipleunitlist", Languages::TextEditMultipleUnits));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"2,31 26,31 35,21 11,21\" fill=\"white\" stroke=\"black\"/><polygon points=\"2,26 26,26 35,16 11,16\" fill=\"white\" stroke=\"black\"/><polygon points=\"2,21 26,21 35,11 11,11\" fill=\"white\" stroke=\"black\"/><polygon points=\"2,16 26,16 35,6 11,6\" fill=\"white\" stroke=\"black\"/></svg>", "layerlist", Languages::TextEditLayers));
