@@ -1649,8 +1649,9 @@ namespace Import
 
 	bool WinDigipetImport::FindBlocks(const RouteData& route, TrackID& fromTrack, Orientation& fromOrientation,
 		TrackID& toTrack, Orientation& toOrientation, set<string>& behindTracks,
-		map<string,Orientation>& trackOrientations) const
+		map<string,Orientation>& trackOrientations, bool& reverses) const
 	{
+		reverses = false;
 		const set<CellPosition> routeCells = RouteCells(route);
 		const PlannedTrack* from = RouteBlock(route.startContact, routeCells);
 		const PlannedTrack* to = RouteBlock(route.destinationContact, routeCells);
@@ -1688,6 +1689,29 @@ namespace Import
 			if (TrackSide(track, fromDistances, after))
 			{
 				trackOrientations[track.name] = after ? OrientationLeft : OrientationRight;
+			}
+		}
+		// a reduced speed contact behind the destination or the start block: the train passes the destination, changes its
+		// direction (Win-Digipet follow-up switching) and returns. RailControl can not change the direction within a route.
+		if (route.reducedContact > 0 && route.reducedContact != route.destinationContact && route.reducedContact != route.startContact)
+		{
+			// tracks of the contact with recorded cells of the route, the contact may be drawn on other tracks too
+			unsigned int reducedTracks = 0;
+			unsigned int reducedBehind = 0;
+			for (auto& cell : route.cells)
+			{
+				auto track = trackCells.find(CellPosition(cell.x, cell.y));
+				if (track == trackCells.end() || plannedTracks[track->second].contact != route.reducedContact)
+				{
+					continue;
+				}
+				++reducedTracks;
+				reducedBehind += static_cast<unsigned int>(behindTracks.count(plannedTracks[track->second].name));
+			}
+			if (reducedTracks > 0 && reducedBehind == reducedTracks)
+			{
+				reverses = true;
+				return false;
 			}
 		}
 		const map<string,TrackID> tracks = manager.TrackListIdByName();
@@ -1732,7 +1756,8 @@ namespace Import
 			Orientation toOrientation = OrientationRight;
 			set<string> behindTracks;
 			map<string,Orientation> trackOrientations;
-			const bool automode = FindBlocks(route, fromTrack, fromOrientation, toTrack, toOrientation, behindTracks, trackOrientations);
+			bool reverses = false;
+			const bool automode = FindBlocks(route, fromTrack, fromOrientation, toTrack, toOrientation, behindTracks, trackOrientations, reverses);
 
 			typedef std::pair<DataModel::ObjectIdentifier,DataModel::Relation::Data> StateOfObject;
 			vector<StateOfObject> switchStates;
@@ -1889,7 +1914,12 @@ namespace Import
 				continue;
 			}
 			++result.routesCreated;
-			if (!automode)
+			if (reverses)
+			{
+				result.checks.push_back("Route " + route.name + ": the train changes its direction within the route at contact RM "
+					+ to_string(route.reducedContact) + ", RailControl can not do this. Created without automode, split it into two routes");
+			}
+			else if (!automode)
 			{
 				result.checks.push_back("Route " + route.name + ": start or destination block not found, created without automode");
 			}
