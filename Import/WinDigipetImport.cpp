@@ -22,7 +22,9 @@ along with RailControl; see the file LICENCE. If not see
 #include <map>
 #include <set>
 
+#include "DataModel/Feedback.h"
 #include "DataModel/LocoConfig.h"
+#include "DataModel/Relation.h"
 #include "Import/JetDatabase.h"
 #include "Import/WinDigipetImport.h"
 #include "Import/ZipArchive.h"
@@ -53,6 +55,16 @@ namespace Import
 		const size_t MinimumFields = 63;
 
 		const int SymbolGroupSignal = 1;
+		const int SymbolGroupTrackDecorationFirst = 14;
+		const int SymbolGroupTrackDecorationLast = 16;
+
+		// track symbols with fixed geometry
+		const int SymbolStraightHorizontal = 68;
+		const int SymbolStraightVertical = 69;
+		const int SymbolTurnWestNorth = 72;
+		const int SymbolTurnWestSouth = 73;
+		const int SymbolTurnNorthEast = 74;
+		const int SymbolTurnEastSouth = 75;
 
 		int ToInt(const string& value)
 		{
@@ -285,7 +297,7 @@ namespace Import
 		{
 			ImportLocos(zip, options, result);
 		}
-		if (options.accessories || options.feedbacks)
+		if (options.accessories || options.feedbacks || options.tracks)
 		{
 			ImportPlan(zip, options, result);
 		}
@@ -422,10 +434,12 @@ namespace Import
 		{
 			return;
 		}
+		CalculateConnections(entries);
 
 		if (options.accessories)
 		{
 			set<string> done; // type + address, items can be shown more than once in the plan
+			map<string,string> usedNames; // name -> key
 			// the second cell of a double slip switch (k) carries the same addresses as the first cell (K)
 			map<string,const PlanEntry*> slipSecondCells;
 			for (auto& entry : entries)
@@ -444,16 +458,28 @@ namespace Import
 				const string key = string(1, entry.type) + to_string(entry.address1) + entry.name;
 				if (done.count(key))
 				{
+					// item drawn more than once: the additional cells of signals become tracks
+					const unsigned int line = LineThrough(entry);
+					if (IsSignal(entry) || line != SideNone)
+					{
+						AddTrackFillCell(entry, line);
+					}
 					continue;
 				}
 				done.insert(key);
-				const string name = entry.name.empty() ? (string(1, entry.type) + " " + to_string(entry.address1)) : entry.name;
+				string name = entry.name.empty() ? (string(1, entry.type) + " " + to_string(entry.address1)) : entry.name;
+				// different items with the same name get the address appended
+				auto usedName = usedNames.find(name);
+				if (usedName != usedNames.end() && usedName->second != key)
+				{
+					name += " (" + to_string(entry.address1) + ")";
+				}
+				usedNames[name] = key;
 				switch (entry.type)
 				{
 					case 'W': // turnout
 					case 'G': // turnout (other symbol set)
-						CreateSwitch(entry, name, static_cast<Address>(entry.address1),
-							(entry.subSymbol & 0x01) ? DataModel::SwitchTypeRight : DataModel::SwitchTypeLeft, options, result);
+						CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result);
 						break;
 
 					case 'D': // three way turnout, uses two consecutive addresses
@@ -462,11 +488,11 @@ namespace Import
 							result.messages.push_back("Three way switch " + name + ": addresses "
 								+ to_string(entry.address1) + "/" + to_string(entry.address2) + " not consecutive, check second address");
 						}
-						CreateSwitch(entry, name, static_cast<Address>(entry.address1), DataModel::SwitchTypeThreeWay, options, result);
+						CreateSwitch(entry, name, static_cast<Address>(entry.address1), true, options, result);
 						break;
 
 					case 'K': // double slip switch, two drives
-						CreateSwitch(entry, name + " 1", static_cast<Address>(entry.address1), DataModel::SwitchTypeLeft, options, result);
+						CreateSwitch(entry, name + " 1", static_cast<Address>(entry.address1), false, options, result);
 						if (entry.address2 > 0)
 						{
 							// place the second drive on the second cell if available, otherwise both drives would share a cell
@@ -476,7 +502,7 @@ namespace Import
 							{
 								secondEntry.x = entry.x + 1;
 							}
-							CreateSwitch(secondEntry, name + " 2", static_cast<Address>(entry.address2), DataModel::SwitchTypeRight, options, result);
+							CreateSwitch(secondEntry, name + " 2", static_cast<Address>(entry.address2), false, options, result);
 						}
 						break;
 
@@ -484,26 +510,30 @@ namespace Import
 						break;
 
 					case 'M': // multi aspect signal with two addresses
-						CreateSignal(entry, (entry.address2 == entry.address1 + 1) ? DataModel::SignalTypeDeHVMain : DataModel::SignalTypeSimpleLeft, options, result);
+						CreateSignal(entry, name, (entry.address2 == entry.address1 + 1) ? DataModel::SignalTypeDeHVMain : DataModel::SignalTypeSimpleRight, options, result);
 						break;
 
 					case 'V': // block signal
-						CreateSignal(entry, DataModel::SignalTypeSimpleLeft, options, result);
+						CreateSignal(entry, name, DataModel::SignalTypeSimpleRight, options, result);
 						break;
 
 					case 'S': // switchable item: signal or accessory
 					{
-						const string lowerName = ToLower(entry.name);
-						const bool isSignal = entry.symbolGroup == SymbolGroupSignal
-							|| Contains(lowerName, "sig")
-							|| (entry.symbol >= 264 && entry.symbol <= 287);
-						if (isSignal)
+						if (IsSignal(entry))
 						{
-							CreateSignal(entry, DataModel::SignalTypeSimpleLeft, options, result);
+							CreateSignal(entry, name, DataModel::SignalTypeSimpleRight, options, result);
 						}
 						else
 						{
-							CreateAccessory(entry, options, result);
+							// accessories drawn on a track (e.g. level crossings) are moved next to the track
+							CellPosition position(entry.x, entry.y);
+							const unsigned int line = LineThrough(entry);
+							if (line != SideNone)
+							{
+								AddTrackFillCell(entry, line);
+								position = FreeNeighbour(entry, line);
+							}
+							CreateAccessory(entry, name, position, options, result);
 						}
 						break;
 					}
@@ -513,6 +543,23 @@ namespace Import
 							+ to_string(entry.address1) + ") not imported: type not supported yet");
 						++result.skipped;
 						break;
+				}
+			}
+		}
+
+		else
+		{
+			// without switches, signals and accessories the track runs through their cells
+			for (auto& entry : entries)
+			{
+				if (IsSwitchCell(entry))
+				{
+					continue;
+				}
+				const unsigned int line = LineThrough(entry);
+				if (IsSignal(entry) || line != SideNone)
+				{
+					AddTrackFillCell(entry, line);
 				}
 			}
 		}
@@ -548,10 +595,421 @@ namespace Import
 				++result.feedbacksCreated;
 			}
 		}
+
+		if (options.tracks)
+		{
+			ImportTracks(entries, options, result);
+		}
+		grid.clear();
+		connections.clear();
+		trackFillCells.clear();
+		movedCells.clear();
+	}
+
+	void WinDigipetImport::AddTrackFillCell(const PlanEntry& entry, const unsigned int line)
+	{
+		const CellPosition position(entry.x, entry.y);
+		trackFillCells.insert(position);
+		if (line != SideNone)
+		{
+			connections[position] = line;
+		}
+	}
+
+	unsigned int WinDigipetImport::LineThrough(const PlanEntry& entry) const
+	{
+		if (IsTrackCell(entry))
+		{
+			return SideNone;
+		}
+		static const unsigned int lines[] = { SideEast | SideWest, SideNorth | SideSouth };
+		for (unsigned int line : lines)
+		{
+			const bool horizontal = (line == (SideEast | SideWest));
+			const CellPosition first(entry.x + (horizontal ? -1 : 0), entry.y + (horizontal ? 0 : -1));
+			const CellPosition second(entry.x + (horizontal ? 1 : 0), entry.y + (horizontal ? 0 : 1));
+			const unsigned int firstSide = horizontal ? SideEast : SideSouth;
+			const unsigned int secondSide = horizontal ? SideWest : SideNorth;
+			auto firstConnections = connections.find(first);
+			auto secondConnections = connections.find(second);
+			if (firstConnections != connections.end() && (firstConnections->second & firstSide)
+				&& secondConnections != connections.end() && (secondConnections->second & secondSide))
+			{
+				return line;
+			}
+		}
+		return SideNone;
+	}
+
+	WinDigipetImport::CellPosition WinDigipetImport::FreeNeighbour(const PlanEntry& entry, const unsigned int line)
+	{
+		// prefer cells beside the track, then diagonal cells
+		vector<CellPosition> candidates;
+		if (line == (SideEast | SideWest))
+		{
+			candidates.push_back(CellPosition(entry.x, entry.y - 1));
+			candidates.push_back(CellPosition(entry.x, entry.y + 1));
+		}
+		else
+		{
+			candidates.push_back(CellPosition(entry.x + 1, entry.y));
+			candidates.push_back(CellPosition(entry.x - 1, entry.y));
+		}
+		candidates.push_back(CellPosition(entry.x + 1, entry.y - 1));
+		candidates.push_back(CellPosition(entry.x - 1, entry.y - 1));
+		candidates.push_back(CellPosition(entry.x + 1, entry.y + 1));
+		candidates.push_back(CellPosition(entry.x - 1, entry.y + 1));
+		for (auto& candidate : candidates)
+		{
+			if (candidate.first < 0 || candidate.second < 0 || grid.count(candidate) || movedCells.count(candidate))
+			{
+				continue;
+			}
+			movedCells.insert(candidate);
+			return candidate;
+		}
+		return CellPosition(entry.x, entry.y);
+	}
+
+	bool WinDigipetImport::IsSignal(const PlanEntry& entry)
+	{
+		switch (entry.type)
+		{
+			case 'M':
+			case 'V':
+				return true;
+
+			case 'S':
+			{
+				const string lowerName = ToLower(entry.name);
+				return entry.symbolGroup == SymbolGroupSignal
+					|| Contains(lowerName, "sig")
+					|| (entry.symbol >= 264 && entry.symbol <= 287);
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	bool WinDigipetImport::IsSwitchCell(const PlanEntry& entry)
+	{
+		switch (entry.type)
+		{
+			case 'W':
+			case 'G':
+			case 'D':
+			case 'K':
+			case 'k':
+				return true;
+
+			default:
+				return false;
+		}
+	}
+
+	bool WinDigipetImport::IsTrackCell(const PlanEntry& entry)
+	{
+		switch (entry.type)
+		{
+			case 'R': // track, contact track
+			case 'E': // uncoupling track
+				return true;
+
+			case 'T': // groups 14 to 16 are track symbols like tunnel portals and bridges, others are decoration
+				return entry.symbolGroup >= SymbolGroupTrackDecorationFirst && entry.symbolGroup <= SymbolGroupTrackDecorationLast;
+
+			default:
+				return IsSwitchCell(entry) || IsSignal(entry);
+		}
+	}
+
+	unsigned int WinDigipetImport::FixedConnections(const PlanEntry& entry)
+	{
+		if (entry.type != 'R')
+		{
+			return SideNone;
+		}
+		switch (entry.symbol)
+		{
+			case SymbolStraightHorizontal:
+				return SideEast | SideWest;
+
+			case SymbolStraightVertical:
+				return SideNorth | SideSouth;
+
+			case SymbolTurnWestNorth:
+				return SideWest | SideNorth;
+
+			case SymbolTurnWestSouth:
+				return SideWest | SideSouth;
+
+			case SymbolTurnNorthEast:
+				return SideNorth | SideEast;
+
+			case SymbolTurnEastSouth:
+				return SideEast | SideSouth;
+
+			default:
+				return SideNone;
+		}
+	}
+
+	unsigned int WinDigipetImport::Opposite(const unsigned int side)
+	{
+		switch (side)
+		{
+			case SideNorth:
+				return SideSouth;
+
+			case SideEast:
+				return SideWest;
+
+			case SideSouth:
+				return SideNorth;
+
+			case SideWest:
+				return SideEast;
+
+			default:
+				return SideNone;
+		}
+	}
+
+	unsigned int WinDigipetImport::Connections(const PlanEntry& entry) const
+	{
+		auto it = connections.find(CellPosition(entry.x, entry.y));
+		return it == connections.end() ? static_cast<unsigned int>(SideNone) : it->second;
+	}
+
+	unsigned int WinDigipetImport::CandidateConnections(const PlanEntry& entry) const
+	{
+		static const unsigned int sides[] = { SideNorth, SideEast, SideSouth, SideWest };
+		static const int dx[] = { 0, 1, 0, -1 };
+		static const int dy[] = { -1, 0, 1, 0 };
+		unsigned int out = SideNone;
+		for (unsigned int i = 0; i < 4; ++i)
+		{
+			const CellPosition neighbourPosition(entry.x + dx[i], entry.y + dy[i]);
+			auto neighbour = grid.find(neighbourPosition);
+			if (neighbour == grid.end() || !IsTrackCell(*neighbour->second))
+			{
+				continue;
+			}
+			auto neighbourConnections = connections.find(neighbourPosition);
+			if (neighbourConnections == connections.end() || (neighbourConnections->second & Opposite(sides[i])))
+			{
+				// unknown neighbours are assumed to be connected
+				out |= sides[i];
+			}
+		}
+		return out;
+	}
+
+	void WinDigipetImport::CalculateConnections(const vector<PlanEntry>& entries)
+	{
+		grid.clear();
+		connections.clear();
+		for (auto& entry : entries)
+		{
+			grid[CellPosition(entry.x, entry.y)] = &entry;
+			const unsigned int fixed = FixedConnections(entry);
+			if (fixed != SideNone)
+			{
+				connections[CellPosition(entry.x, entry.y)] = fixed;
+			}
+		}
+		// straight elements like contacts, signals and tunnel portals: orientation is derived from the neighbours
+		vector<const PlanEntry*> straights;
+		for (auto& entry : entries)
+		{
+			if (IsTrackCell(entry) && !IsSwitchCell(entry) && FixedConnections(entry) == SideNone)
+			{
+				straights.push_back(&entry);
+			}
+		}
+		for (unsigned int round = 0; round < 3; ++round)
+		{
+			map<CellPosition,unsigned int> calculated;
+			for (auto entry : straights)
+			{
+				const unsigned int candidates = CandidateConnections(*entry);
+				const unsigned int horizontal = ((candidates & SideEast) ? 1 : 0) + ((candidates & SideWest) ? 1 : 0);
+				const unsigned int vertical = ((candidates & SideNorth) ? 1 : 0) + ((candidates & SideSouth) ? 1 : 0);
+				calculated[CellPosition(entry->x, entry->y)] = (vertical > horizontal) ? (SideNorth | SideSouth) : (SideEast | SideWest);
+			}
+			for (auto& cell : calculated)
+			{
+				connections[cell.first] = cell.second;
+			}
+		}
+	}
+
+	void WinDigipetImport::SwitchSides(const PlanEntry& entry, unsigned int& entrySide, unsigned int& branchSide)
+	{
+		// Win-Digipet sub symbol of a turnout: entry side and side of the diverging track
+		static const unsigned int entries[] = { SideEast, SideWest, SideEast, SideWest, SideSouth, SideNorth, SideSouth, SideNorth };
+		static const unsigned int branches[] = { SideNorth, SideSouth, SideSouth, SideNorth, SideEast, SideWest, SideWest, SideEast };
+		const unsigned int index = static_cast<unsigned int>(entry.subSymbol) & 0x07;
+		if (entry.type == 'D')
+		{
+			// three way turnout: diverging tracks on both sides
+			static const unsigned int threeWayEntries[] = { SideWest, SideEast, SideSouth, SideNorth };
+			entrySide = threeWayEntries[index & 0x03];
+			branchSide = SideNone;
+			return;
+		}
+		entrySide = entries[index];
+		branchSide = branches[index];
+	}
+
+	DataModel::LayoutItem::LayoutRotation WinDigipetImport::RotationForEntrySide(const unsigned int side)
+	{
+		// RailControl elements are drawn with the entry at the bottom, rotation is clockwise
+		switch (side)
+		{
+			case SideWest:
+				return DataModel::LayoutItem::Rotation90;
+
+			case SideNorth:
+				return DataModel::LayoutItem::Rotation180;
+
+			case SideEast:
+				return DataModel::LayoutItem::Rotation270;
+
+			case SideSouth:
+			default:
+				return DataModel::LayoutItem::Rotation0;
+		}
+	}
+
+	bool WinDigipetImport::IsPlainTrack(const PlanEntry& entry) const
+	{
+		if (trackFillCells.count(CellPosition(entry.x, entry.y)))
+		{
+			return Connections(entry) != SideNone;
+		}
+		return IsTrackCell(entry) && !IsSwitchCell(entry) && !IsSignal(entry);
+	}
+
+	void WinDigipetImport::ImportTracks(const vector<PlanEntry>& entries, const Options& options, Result& result)
+	{
+		(void)options;
+		set<CellPosition> done;
+		for (auto& entry : entries)
+		{
+			const CellPosition position(entry.x, entry.y);
+			if (done.count(position) || !IsPlainTrack(entry))
+			{
+				continue;
+			}
+			done.insert(position);
+			const unsigned int cellConnections = Connections(entry);
+			DataModel::LayoutItem::LayoutRotation rotation = DataModel::LayoutItem::Rotation0;
+			switch (cellConnections)
+			{
+				case SideWest | SideSouth:
+				case SideWest | SideNorth:
+				case SideNorth | SideEast:
+				case SideEast | SideSouth:
+				{
+					switch (cellConnections)
+					{
+						case SideWest | SideNorth:
+							rotation = DataModel::LayoutItem::Rotation90;
+							break;
+
+						case SideNorth | SideEast:
+							rotation = DataModel::LayoutItem::Rotation180;
+							break;
+
+						case SideEast | SideSouth:
+							rotation = DataModel::LayoutItem::Rotation270;
+							break;
+
+						default:
+							break;
+					}
+					CreateTrack("Track " + to_string(entry.x) + "/" + to_string(entry.y), string(), entry.x, entry.y,
+						DataModel::LayoutItem::Height1, rotation, DataModel::TrackTypeTurn, 0, result);
+					continue;
+				}
+
+				default:
+					break;
+			}
+
+			// straight: merge following cells of the same kind (same contact) into one track
+			const bool horizontal = (cellConnections != (SideNorth | SideSouth));
+			const int dx = horizontal ? 1 : 0;
+			const int dy = horizontal ? 0 : 1;
+			DataModel::LayoutItem::LayoutItemSize length = 1;
+			while (length < DataModel::Track::MaxLength)
+			{
+				const CellPosition next(entry.x + dx * length, entry.y + dy * length);
+				auto nextEntry = grid.find(next);
+				if (nextEntry == grid.end() || done.count(next))
+				{
+					break;
+				}
+				const PlanEntry& candidate = *nextEntry->second;
+				if (!IsPlainTrack(candidate) || Connections(candidate) != cellConnections || candidate.contact != entry.contact)
+				{
+					break;
+				}
+				done.insert(next);
+				++length;
+			}
+			rotation = horizontal ? DataModel::LayoutItem::Rotation90 : DataModel::LayoutItem::Rotation0;
+			const string name = entry.contact > 0
+				? "Block RM " + to_string(entry.contact) + " (" + to_string(entry.x) + "/" + to_string(entry.y) + ")"
+				: "Track " + to_string(entry.x) + "/" + to_string(entry.y);
+			CreateTrack(name, entry.contact > 0 ? "RM " + to_string(entry.contact) : string(), entry.x, entry.y, length, rotation, DataModel::TrackTypeStraight, entry.contact, result);
+		}
+	}
+
+	void WinDigipetImport::CreateTrack(const string& name, const string& displayName, const int x, const int y,
+		const DataModel::LayoutItem::LayoutItemSize length, const DataModel::LayoutItem::LayoutRotation rotation,
+		const DataModel::TrackType type, const int contact, Result& result)
+	{
+		if (manager.TrackListIdByName().count(name))
+		{
+			++result.skipped;
+			return;
+		}
+		vector<DataModel::Relation*> feedbacks;
+		if (contact > 0)
+		{
+			const map<string,DataModel::Feedback*> existing = manager.FeedbackListByName();
+			auto feedback = existing.find("RM " + to_string(contact));
+			if (feedback != existing.end())
+			{
+				feedbacks.push_back(new DataModel::Relation(&manager,
+					DataModel::ObjectIdentifier(ObjectTypeTrack, TrackNone),
+					DataModel::ObjectIdentifier(ObjectTypeFeedback, feedback->second->GetID()),
+					DataModel::Relation::RelationTypeTrackFeedback));
+			}
+		}
+		const vector<DataModel::Relation*> signals;
+		string saveResult;
+		if (!manager.TrackSave(TrackNone, name, !displayName.empty(), displayName,
+			static_cast<DataModel::LayoutItem::LayoutPosition>(x), static_cast<DataModel::LayoutItem::LayoutPosition>(y),
+			LayerUndeletable, length, rotation, type, TrackNone, feedbacks, signals,
+			DataModel::SelectRouteSystemDefault, true, false, saveResult))
+		{
+			for (auto relation : feedbacks)
+			{
+				delete relation;
+			}
+			result.messages.push_back("Track " + name + ": " + saveResult);
+			++result.skipped;
+			return;
+		}
+		++result.tracksCreated;
 	}
 
 	void WinDigipetImport::CreateSwitch(const PlanEntry& entry, const string& name, const Address address,
-		const DataModel::AccessoryType type, const Options& options, Result& result)
+		const bool threeWay, const Options& options, Result& result)
 	{
 		if (manager.SwitchConfigByName().count(name))
 		{
@@ -559,9 +1017,17 @@ namespace Import
 			++result.skipped;
 			return;
 		}
+		unsigned int entrySide;
+		unsigned int branchSide;
+		SwitchSides(entry, entrySide, branchSide);
+		// the diverging track is on the left side if it is 90 degrees counter clockwise of the travel direction
+		static const map<unsigned int,unsigned int> leftOfTravel = {
+			{ SideNorth, SideWest }, { SideEast, SideNorth }, { SideSouth, SideEast }, { SideWest, SideSouth } };
+		const DataModel::AccessoryType type = threeWay ? DataModel::SwitchTypeThreeWay
+			: (leftOfTravel.at(Opposite(entrySide)) == branchSide ? DataModel::SwitchTypeLeft : DataModel::SwitchTypeRight);
 		string saveResult;
 		if (!manager.SwitchSave(SwitchNone, name, static_cast<DataModel::LayoutItem::LayoutPosition>(entry.x),
-			static_cast<DataModel::LayoutItem::LayoutPosition>(entry.y), LayerUndeletable, DataModel::LayoutItem::Rotation0,
+			static_cast<DataModel::LayoutItem::LayoutPosition>(entry.y), LayerUndeletable, RotationForEntrySide(entrySide),
 			options.controlId, "", accessoryProtocol, address, AddressNone, type, DataModel::DefaultAccessoryPulseDuration, false, saveResult))
 		{
 			result.messages.push_back("Switch " + name + ": " + saveResult);
@@ -571,9 +1037,9 @@ namespace Import
 		++result.switchesCreated;
 	}
 
-	void WinDigipetImport::CreateSignal(const PlanEntry& entry, const DataModel::AccessoryType type, const Options& options, Result& result)
+	void WinDigipetImport::CreateSignal(const PlanEntry& entry, const string& uniqueName, const DataModel::AccessoryType type, const Options& options, Result& result)
 	{
-		const string name = entry.name.empty() ? "Signal " + to_string(entry.address1) : entry.name;
+		const string name = entry.name.empty() ? "Signal " + to_string(entry.address1) : uniqueName;
 		if (manager.SignalConfigByName().count(name))
 		{
 			result.messages.push_back("Signal " + name + " skipped: already exists");
@@ -588,10 +1054,14 @@ namespace Import
 			offsets[DataModel::SignalStateAspect2] = 2;
 			offsets[DataModel::SignalStateAspect3] = 3;
 		}
+		// travel direction of the signal: even sub symbol eastbound / northbound, odd westbound / southbound
+		const bool horizontal = (Connections(entry) != (SideNorth | SideSouth));
+		const bool even = (entry.subSymbol % 2) == 0;
+		const unsigned int travel = horizontal ? (even ? SideEast : SideWest) : (even ? SideNorth : SideSouth);
 		string saveResult;
 		if (!manager.SignalSave(SignalNone, name, static_cast<DataModel::LayoutItem::LayoutPosition>(entry.x),
 			static_cast<DataModel::LayoutItem::LayoutPosition>(entry.y), LayerUndeletable, DataModel::LayoutItem::Height1,
-			DataModel::LayoutItem::Rotation0, options.controlId, "", accessoryProtocol, static_cast<Address>(entry.address1),
+			RotationForEntrySide(Opposite(travel)), options.controlId, "", accessoryProtocol, static_cast<Address>(entry.address1),
 			AddressNone, type, offsets, DataModel::DefaultAccessoryPulseDuration, false, saveResult))
 		{
 			result.messages.push_back("Signal " + name + ": " + saveResult);
@@ -601,9 +1071,9 @@ namespace Import
 		++result.signalsCreated;
 	}
 
-	void WinDigipetImport::CreateAccessory(const PlanEntry& entry, const Options& options, Result& result)
+	void WinDigipetImport::CreateAccessory(const PlanEntry& entry, const string& uniqueName, const CellPosition& position, const Options& options, Result& result)
 	{
-		const string name = entry.name.empty() ? "Accessory " + to_string(entry.address1) : entry.name;
+		const string name = entry.name.empty() ? "Accessory " + to_string(entry.address1) : uniqueName;
 		if (manager.AccessoryConfigByName().count(name))
 		{
 			result.messages.push_back("Accessory " + name + " skipped: already exists");
@@ -614,8 +1084,8 @@ namespace Import
 		const DataModel::AccessoryType type = (Contains(lowerName, "licht") || Contains(lowerName, "beleucht"))
 			? DataModel::AccessoryTypeLight : DataModel::AccessoryTypeDefault;
 		string saveResult;
-		if (!manager.AccessorySave(AccessoryNone, name, static_cast<DataModel::LayoutItem::LayoutPosition>(entry.x),
-			static_cast<DataModel::LayoutItem::LayoutPosition>(entry.y), LayerUndeletable, DataModel::LayoutItem::Rotation0,
+		if (!manager.AccessorySave(AccessoryNone, name, static_cast<DataModel::LayoutItem::LayoutPosition>(position.first),
+			static_cast<DataModel::LayoutItem::LayoutPosition>(position.second), LayerUndeletable, DataModel::LayoutItem::Rotation0,
 			options.controlId, "", accessoryProtocol, static_cast<Address>(entry.address1), AddressPortRed, AddressNone,
 			type, DataModel::DefaultAccessoryPulseDuration, false, saveResult))
 		{

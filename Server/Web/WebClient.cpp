@@ -3663,6 +3663,7 @@ namespace Server { namespace Web
 		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("locos", Languages::TextWdpImportLocos, "locos", true));
 		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("accessories", Languages::TextWdpImportAccessories, "accessories", true));
 		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("feedbacks", Languages::TextWdpImportFeedbacks, "feedbacks", true));
+		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("tracks", Languages::TextWdpImportTracks, "tracks", true));
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(formContent));
 		content.AddChildTag(HtmlTagButtonCancel());
 		content.AddChildTag(HtmlTagButtonOK());
@@ -3682,6 +3683,7 @@ namespace Server { namespace Web
 		options.locos = Utils::Utils::GetBoolMapEntry(arguments, "locos", false);
 		options.accessories = Utils::Utils::GetBoolMapEntry(arguments, "accessories", false);
 		options.feedbacks = Utils::Utils::GetBoolMapEntry(arguments, "feedbacks", false);
+		options.tracks = Utils::Utils::GetBoolMapEntry(arguments, "tracks", false);
 		Import::WinDigipetImport::Result result;
 		Import::WinDigipetImport importer(manager);
 		const bool ok = importer.Import(postFile, options, result);
@@ -3698,7 +3700,8 @@ namespace Server { namespace Web
 				result.signalsCreated,
 				result.accessoriesCreated,
 				result.feedbacksCreated,
-				result.skipped);
+				result.skipped,
+				result.tracksCreated);
 		}
 		else
 		{
