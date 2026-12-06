@@ -329,6 +329,7 @@ namespace Server { namespace Web
 			void HandleFeedbackAdd(const std::map<std::string,std::string>& arguments);
 			void HandleSettingsEdit();
 			void HandleWdpImport();
+			void HandleWdpImportReport();
 			void HandleWdpImportRun(const std::map<std::string, std::string>& arguments, const std::string& postFile);
 			void HandleSettingsSave(const std::map<std::string, std::string>& arguments);
 			void HandleSlaveAdd(const std::map<std::string,std::string>& arguments);

@@ -64,7 +64,8 @@ namespace Import
 				unsigned int tracksCreated = 0;
 				unsigned int routesCreated = 0;
 				unsigned int skipped = 0;
-				std::vector<std::string> messages;
+				std::vector<std::string> messages; // items not imported and errors
+				std::vector<std::string> checks; // assumptions of the import that should be checked by the user
 			};
 
 			explicit WinDigipetImport(Manager& manager)
@@ -74,12 +75,23 @@ namespace Import
 
 			bool Import(const std::string& zipData, const Options& options, Result& result);
 
+			// plain text report of an import, the report of the last import is kept for the web interface
+			static std::string Report(const Result& result);
+			static const std::string& LastReport()
+			{
+				return lastReport;
+			}
+
 			// Parses a Win-Digipet function list (field "Sonderfunktionen") into RailControl functions.
 			// Index k of the list is function Fk.
 			static std::vector<DataModel::LocoFunctionEntry> ParseFunctions(const std::string& functions, const bool addLight);
 
 			// Maps the Win-Digipet decoder code to a protocol family
 			static bool IsDccDecoder(const std::string& decoder, const std::string& decoderText, const Address address);
+
+			// Win-Digipet has no propulsion and train type, they are derived from the description (e.g. "Diesellok")
+			static Propulsion LocoPropulsion(const std::string& description);
+			static TrainType LocoTrainType(const std::string& description);
 
 		private:
 			struct PlanEntry
@@ -163,10 +175,14 @@ namespace Import
 			bool IsPlainTrack(const PlanEntry& entry) const;
 			void PlanTracks(const std::vector<PlanEntry>& entries);
 			void AssignSignalsToTracks();
+			// a contact drawn on several tracks is linked to one of them only, RailControl reports a feedback to one track
+			void ChooseFeedbackTracks(Result& result);
 			void ImportTracks(Result& result);
 			void CreateTrack(const PlannedTrack& track, Result& result);
 			void LoadRoutes(const ZipArchive& zip, Result& result);
 			void ImportRoutes(Result& result);
+			// recorded cells of the route, cells with a contact of the route and the gaps between them
+			std::set<CellPosition> RouteCells(const RouteData& route) const;
 			const PlannedTrack* RouteBlock(const int contact, const std::set<CellPosition>& routeCells) const;
 			// distances from the track to the cells of the plan, the cells of the blocked track are not entered
 			std::map<CellPosition,int> RouteDistances(const PlannedTrack& track, const std::set<CellPosition>& routeCells,
@@ -204,6 +220,8 @@ namespace Import
 			Protocol ChooseLocoProtocol(const ControlID controlId, const bool dcc) const;
 			Protocol ChooseAccessoryProtocol(const ControlID controlId) const;
 
+			static std::string lastReport;
+
 			Manager& manager;
 			Protocol accessoryProtocol = ProtocolNone;
 			std::map<CellPosition,const PlanEntry*> grid;
@@ -214,5 +232,6 @@ namespace Import
 			std::vector<PlannedTrack> plannedTracks;
 			std::map<CellPosition,size_t> trackCells; // cell -> index in plannedTracks
 			std::vector<RouteData> routes;
+			std::map<int,std::string> feedbackTracks; // contact drawn on several tracks -> the track linked to its feedback
 	};
 }

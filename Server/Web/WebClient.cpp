@@ -686,6 +686,10 @@ namespace Server { namespace Web
 			{
 				HandleWdpImport();
 			}
+			else if (cmd.compare("wdpimportreport") == 0)
+			{
+				HandleWdpImportReport();
+			}
 			else if (cmd.compare("wdpimportrun") == 0)
 			{
 				HandleWdpImportRun(arguments, postFile);
@@ -3710,16 +3714,40 @@ namespace Server { namespace Web
 		{
 			text = Logger::Logger::Format(Languages::GetText(Languages::TextWdpImportFailed), result.messages.empty() ? string() : result.messages.back());
 		}
-		const size_t MaxMessages = 15;
-		for (size_t i = 0; i < result.messages.size() && i < MaxMessages; ++i)
-		{
-			text += "<br>" + result.messages[i];
-		}
-		if (result.messages.size() > MaxMessages)
-		{
-			text += "<br>...";
-		}
+		text += "<br><a href=\"/?cmd=wdpimportreport\" target=\"_blank\">"
+			+ Logger::Logger::Format(Languages::GetText(Languages::TextWdpImportReportLink), result.checks.size(), result.messages.size())
+			+ "</a>";
 		ReplyResponse(ok ? ResponseInfo : ResponseError, text);
+	}
+
+	void WebClient::HandleWdpImportReport()
+	{
+		string report;
+		for (char c : Import::WinDigipetImport::LastReport())
+		{
+			switch (c)
+			{
+				case '&':
+					report += "&amp;";
+					break;
+
+				case '<':
+					report += "&lt;";
+					break;
+
+				case '>':
+					report += "&gt;";
+					break;
+
+				default:
+					report += c;
+					break;
+			}
+		}
+		HtmlTag content;
+		content.AddChildTag(HtmlTag("h1").AddContent(Languages::TextWdpImportReport));
+		content.AddChildTag(HtmlTag("pre").AddAttribute("style", "white-space: pre-wrap;").AddContent(report));
+		ReplyHtmlWithHeader(content);
 	}
 
 	void WebClient::HandleTimestamp(__attribute__((unused)) const map<string, string>& arguments)
