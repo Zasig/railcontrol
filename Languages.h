@@ -950,6 +950,7 @@ class Languages
 			TextWdpImportFailed,
 			TextWdpImportNoFile,
 			TextWdpImportMessage,
+			TextWdpImportTracks,
 			MaxTexts
 		};
 
