@@ -18,6 +18,8 @@ along with RailControl; see the file LICENCE. If not see
 <http://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -279,11 +281,13 @@ namespace Import
 		if (!zip.Open(zipData, error))
 		{
 			result.messages.push_back(error);
+			lastReport = Report(result);
 			return false;
 		}
 		if (!zip.Find("WDIGILOK.MDB") && !zip.Find("GPLAN.DAT"))
 		{
 			result.messages.push_back("No Win-Digipet project found in ZIP archive (WDIGILOK.MDB and GPLAN.DAT missing)");
+			lastReport = Report(result);
 			return false;
 		}
 		const std::map<ControlID,string> locoControls = manager.ControlListNames(Hardware::CapabilityLoco);
@@ -291,6 +295,7 @@ namespace Import
 		if (locoControls.count(options.controlId) == 0 && accessoryControls.count(options.controlId) == 0)
 		{
 			result.messages.push_back("Control " + std::to_string(options.controlId) + " does not exist");
+			lastReport = Report(result);
 			return false;
 		}
 		accessoryProtocol = ChooseAccessoryProtocol(options.controlId);
@@ -302,6 +307,7 @@ namespace Import
 		{
 			ImportPlan(zip, options, result);
 		}
+		lastReport = Report(result);
 		return true;
 	}
 
@@ -322,6 +328,8 @@ namespace Import
 			return;
 		}
 		set<string> usedNames;
+		string unknownPropulsion;
+		const unsigned int locosBefore = result.locosCreated;
 		for (size_t row = 0; row < table.rows.size(); ++row)
 		{
 			const string description = Trim(table.Get(row, "Beschreibung"));
@@ -334,7 +342,7 @@ namespace Import
 			}
 			if (address <= 0 || address > 0xFFFF)
 			{
-				result.messages.push_back("Loco " + name + " skipped: no digital address");
+				result.messages.push_back("Loco " + name + " skipped: no digital address (wagon without decoder)");
 				++result.skipped;
 				continue;
 			}
@@ -366,6 +374,15 @@ namespace Import
 			config.SetReducedSpeed(DefaultReducedSpeed);
 			config.SetCreepingSpeed(DefaultCreepingSpeed);
 			config.SetFunctionStates(ParseFunctions(table.Get(row, "Sonderfunktionen"), true));
+			const Propulsion propulsion = LocoPropulsion(description);
+			config.SetPropulsion(propulsion);
+			config.SetTrainType(LocoTrainType(description));
+			// Win-Digipet lets every train change its direction of travel, RailControl only push-pull trains
+			config.SetPushpull(true);
+			if (propulsion == PropulsionUnknown)
+			{
+				unknownPropulsion += (unknownPropulsion.empty() ? "" : ", ") + name;
+			}
 			string saveResult;
 			if (!manager.LocoSave(config, saveResult))
 			{
@@ -375,6 +392,77 @@ namespace Import
 			}
 			++result.locosCreated;
 		}
+		if (result.locosCreated > locosBefore)
+		{
+			result.checks.push_back("Locos: train type (passenger or cargo local train) and propulsion are derived from the description,"
+				" Win-Digipet does not know them. Routes are only used by locos with a matching train type.");
+			result.checks.push_back("Locos: all locos are imported as push-pull trains because Win-Digipet routes may change the direction of travel."
+				" Clear this for locos that must not reverse with a train.");
+		}
+		if (!unknownPropulsion.empty())
+		{
+			result.checks.push_back("Locos with unknown propulsion: " + unknownPropulsion);
+		}
+	}
+
+	string WinDigipetImport::lastReport;
+
+	string WinDigipetImport::Report(const Result& result)
+	{
+		string report = "Win-Digipet import report\n\nCreated: "
+			+ to_string(result.locosCreated) + " locos, "
+			+ to_string(result.switchesCreated) + " switches, "
+			+ to_string(result.signalsCreated) + " signals, "
+			+ to_string(result.accessoriesCreated) + " accessories, "
+			+ to_string(result.feedbacksCreated) + " feedbacks, "
+			+ to_string(result.tracksCreated) + " tracks, "
+			+ to_string(result.routesCreated) + " routes; "
+			+ to_string(result.skipped) + " skipped\n";
+		report += "\nPlease check (" + to_string(result.checks.size()) + "):\n";
+		for (auto& check : result.checks)
+		{
+			report += "- " + check + "\n";
+		}
+		report += "\nNot imported and errors (" + to_string(result.messages.size()) + "):\n";
+		for (auto& message : result.messages)
+		{
+			report += "- " + message + "\n";
+		}
+		return report;
+	}
+
+	Propulsion WinDigipetImport::LocoPropulsion(const string& description)
+	{
+		string text = description;
+		std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+		if (text.find("diesel") != string::npos)
+		{
+			return PropulsionDiesel;
+		}
+		if (text.find("dampf") != string::npos)
+		{
+			return PropulsionSteam;
+		}
+		if (text.find("akku") != string::npos)
+		{
+			return PropulsionAccu;
+		}
+		if (text.find("elektro") != string::npos || text.find("e-lok") != string::npos || text.find("ellok") != string::npos)
+		{
+			return PropulsionElectric;
+		}
+		return PropulsionUnknown;
+	}
+
+	TrainType WinDigipetImport::LocoTrainType(const string& description)
+	{
+		string text = description;
+		std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+		if (text.find("güter") != string::npos || text.find("gueter") != string::npos || text.find("rangier") != string::npos)
+		{
+			return TrainTypeCargoLocal;
+		}
+		return TrainTypeLocal;
 	}
 
 	bool WinDigipetImport::ParsePlan(const string& data, vector<PlanEntry>& entries, Result& result)
@@ -499,6 +587,8 @@ namespace Import
 						}
 						CreateSwitch(entry, name, static_cast<Address>(entry.address1), true, options, result);
 						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
+						result.checks.push_back("Three way switch " + name + " (addresses " + to_string(entry.address1) + "/" + to_string(entry.address2)
+							+ "): which Win-Digipet position is left and which is right is assumed, check the positions in the routes");
 						break;
 
 					case 'K': // double slip switch, two drives
@@ -526,6 +616,15 @@ namespace Import
 						const bool multiAspect = (entry.address2 == entry.address1 + 1);
 						const string signalName = CreateSignal(entry, name, multiAspect ? DataModel::SignalTypeDeHVMain : DataModel::SignalTypeSimpleRight, options, result);
 						items.push_back({ ObjectTypeSignal, signalName, entry.type, 0, multiAspect });
+						if (multiAspect)
+						{
+							result.checks.push_back("Signal " + signalName + " (addresses " + to_string(entry.address1) + "/" + to_string(entry.address2)
+								+ "): imported as main signal with Hp0, Hp1 and Hp2, check the aspects");
+						}
+						else
+						{
+							result.checks.push_back("Signal " + signalName + ": multi aspect signal without consecutive second address, imported as simple signal");
+						}
 					}
 						break;
 
@@ -548,6 +647,8 @@ namespace Import
 							{
 								AddTrackFillCell(entry, line);
 								position = FreeNeighbour(entry, line);
+								result.checks.push_back("Accessory " + name + " lies on a track and was moved from " + to_string(entry.x) + "/" + to_string(entry.y)
+									+ " to " + to_string(position.first) + "/" + to_string(position.second));
 							}
 							items.push_back({ ObjectTypeAccessory, CreateAccessory(entry, name, position, options, result), entry.type, 0, false });
 						}
@@ -633,6 +734,7 @@ namespace Import
 		}
 		PlanTracks(entries);
 		AssignSignalsToTracks();
+		ChooseFeedbackTracks(result);
 		if (options.tracks)
 		{
 			ImportTracks(result);
@@ -649,6 +751,7 @@ namespace Import
 		plannedTracks.clear();
 		trackCells.clear();
 		routes.clear();
+		feedbackTracks.clear();
 		}
 
 	void WinDigipetImport::AddTrackFillCell(const PlanEntry& entry, const unsigned int line)
@@ -1089,6 +1192,76 @@ namespace Import
 		}
 	}
 
+	void WinDigipetImport::ChooseFeedbackTracks(Result& result)
+	{
+		// Win-Digipet shows the occupation of a contact on every cell that is drawn with it, but it is one section.
+		// RailControl reports a feedback to one track only and stops the booster when that track is not reserved.
+		// The feedback is linked to the track used most as start or destination block, routes over the other
+		// tracks of the contact lock it too.
+		map<int,vector<const PlannedTrack*>> contactTracks;
+		for (auto& track : plannedTracks)
+		{
+			if (track.contact > 0)
+			{
+				contactTracks[track.contact].push_back(&track);
+			}
+		}
+		map<const PlannedTrack*,unsigned int> blockCount;
+		for (auto& route : routes)
+		{
+			if (route.cells.empty())
+			{
+				continue;
+			}
+			const set<CellPosition> routeCells = RouteCells(route);
+			const PlannedTrack* from = RouteBlock(route.startContact, routeCells);
+			const PlannedTrack* to = RouteBlock(route.destinationContact, routeCells);
+			if (from)
+			{
+				++blockCount[from];
+			}
+			if (to)
+			{
+				++blockCount[to];
+			}
+		}
+		string linked;
+		for (auto& contact : contactTracks)
+		{
+			if (contact.second.size() < 2)
+			{
+				continue;
+			}
+			const PlannedTrack* best = nullptr;
+			unsigned int blockTracks = 0;
+			string names;
+			for (auto track : contact.second)
+			{
+				const unsigned int count = blockCount.count(track) ? blockCount.at(track) : 0;
+				if (count)
+				{
+					++blockTracks;
+				}
+				if (!best || count > blockCount[best] || (count == blockCount[best] && track->length > best->length))
+				{
+					best = track;
+				}
+				names += (names.empty() ? "" : ", ") + track->name;
+			}
+			feedbackTracks[contact.first] = best->name;
+			linked += (linked.empty() ? "" : "; ") + string("RM ") + to_string(contact.first) + " -> " + best->name;
+			if (blockTracks > 1)
+			{
+				result.checks.push_back("Contact RM " + to_string(contact.first) + " is the start or destination block of routes on several tracks ("
+					+ names + "), only " + best->name + " reports the occupation: check the routes of the other tracks");
+			}
+		}
+		if (!linked.empty())
+		{
+			result.checks.push_back("Contacts drawn on several tracks are linked to one track only, routes over the other tracks lock it too: " + linked);
+		}
+	}
+
 	void WinDigipetImport::ImportTracks(Result& result)
 	{
 		for (auto& track : plannedTracks)
@@ -1105,7 +1278,8 @@ namespace Import
 			return;
 		}
 		vector<DataModel::Relation*> feedbacks;
-		if (track.contact > 0)
+		auto feedbackTrack = feedbackTracks.find(track.contact);
+		if (track.contact > 0 && (feedbackTrack == feedbackTracks.end() || feedbackTrack->second == track.name))
 		{
 			const map<string,DataModel::Feedback*> existing = manager.FeedbackListByName();
 			auto feedback = existing.find("RM " + to_string(track.contact));
@@ -1423,9 +1597,7 @@ namespace Import
 		return minimal;
 	}
 
-	bool WinDigipetImport::FindBlocks(const RouteData& route, TrackID& fromTrack, Orientation& fromOrientation,
-		TrackID& toTrack, Orientation& toOrientation, set<string>& behindTracks,
-		map<string,Orientation>& trackOrientations) const
+	set<WinDigipetImport::CellPosition> WinDigipetImport::RouteCells(const RouteData& route) const
 	{
 		// cells of the route: recorded cells and all cells with a contact of the route (contact tracks are not always recorded)
 		set<int> contacts;
@@ -1472,6 +1644,14 @@ namespace Import
 			}
 			routeCells.insert(gaps.begin(), gaps.end());
 		}
+		return routeCells;
+	}
+
+	bool WinDigipetImport::FindBlocks(const RouteData& route, TrackID& fromTrack, Orientation& fromOrientation,
+		TrackID& toTrack, Orientation& toOrientation, set<string>& behindTracks,
+		map<string,Orientation>& trackOrientations) const
+	{
+		const set<CellPosition> routeCells = RouteCells(route);
 		const PlannedTrack* from = RouteBlock(route.startContact, routeCells);
 		const PlannedTrack* to = RouteBlock(route.destinationContact, routeCells);
 		if (!from || !to || from == to)
@@ -1582,6 +1762,23 @@ namespace Import
 							auto orientation = trackOrientations.find(trackName);
 							trackStates.push_back(StateOfObject(DataModel::ObjectIdentifier(ObjectTypeTrack, id->second),
 								orientation == trackOrientations.end() ? OrientationRight : orientation->second));
+						}
+						// the track linked to the feedback of the contact is the same section
+						auto feedbackTrack = feedbackTracks.find(plannedTracks[track->second].contact);
+						if (id != tracks.end() && !behindTracks.count(trackName) && feedbackTrack != feedbackTracks.end())
+						{
+							auto feedbackId = tracks.find(feedbackTrack->second);
+							if (feedbackId != tracks.end() && feedbackId->second != fromTrack && feedbackId->second != toTrack
+								&& usedTracks.insert(feedbackId->second).second)
+							{
+								auto orientation = trackOrientations.find(feedbackTrack->second);
+								if (orientation == trackOrientations.end())
+								{
+									orientation = trackOrientations.find(trackName);
+								}
+								trackStates.push_back(StateOfObject(DataModel::ObjectIdentifier(ObjectTypeTrack, feedbackId->second),
+									orientation == trackOrientations.end() ? OrientationRight : orientation->second));
+							}
 						}
 						continue;
 					}
@@ -1694,7 +1891,7 @@ namespace Import
 			++result.routesCreated;
 			if (!automode)
 			{
-				result.messages.push_back("Route " + route.name + ": start or destination block not found, created without automode");
+				result.checks.push_back("Route " + route.name + ": start or destination block not found, created without automode");
 			}
 			if (!complete)
 			{

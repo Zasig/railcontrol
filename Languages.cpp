@@ -952,6 +952,8 @@ const char* Languages::languages[MaxTexts][MaxLanguages] =
 /* TextWdpImportMessage */ { "Win-Digipet import: {0}", "Win-Digipet Import: {0}", "Importación Win-Digipet: {0}" },
 /* TextWdpImportTracks */ { "Import track layout", "Gleisplan importieren", "Importar plano de vías" },
 /* TextWdpImportRoutes */ { "Import routes", "Fahrstraßen importieren", "Importar itinerarios" },
+/* TextWdpImportReport */ { "Win-Digipet import report", "Win-Digipet Importbericht", "Informe de importación de Win-Digipet" },
+/* TextWdpImportReportLink */ { "Show report: {0} items to check, {1} not imported", "Bericht anzeigen: {0} Punkte prüfen, {1} nicht importiert", "Mostrar informe: {0} puntos a comprobar, {1} no importados" },
 // /* Text */ { "", "", "" },
 };
 
