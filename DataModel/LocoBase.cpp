@@ -1050,9 +1050,11 @@ namespace DataModel
 		trackSecond = nullptr;
 
 		releaseRouteQueue.EnqueueBack(removeRoute);
-		// Only release the old track if it's different from the new trackFrom
-		// This fixes circular routes where start and destination are the same track
-		if (removeTrack != trackFrom)
+		// Only release the old track if the loco does not need it any more:
+		// - circular routes where start and destination are the same track (removeTrack == trackFrom)
+		// - reverse loops where the next route leads back to the old track (removeTrack == trackFirst),
+		//   e.g. TA -> TS (loop) and TS -> TA. The next route has already reserved the track again.
+		if ((removeTrack != trackFrom) && (removeTrack != trackFirst))
 		{
 			releaseTrackQueue.EnqueueBack(removeTrack);
 		}
