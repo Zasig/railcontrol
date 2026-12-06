@@ -951,6 +951,7 @@ class Languages
 			TextWdpImportNoFile,
 			TextWdpImportMessage,
 			TextWdpImportTracks,
+			TextWdpImportRoutes,
 			MaxTexts
 		};
 
