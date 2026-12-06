@@ -20,6 +20,9 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <chrono>
+#include <mutex>
+
 #include "Hardware/HardwareParams.h"
 #include "Hardware/Protocols/MaerklinCAN.h"
 #include "Logger/Logger.h"
@@ -52,7 +55,14 @@ namespace Hardware
 				return (value != ArgumentTypeCS2MS2CS2MainDevice);
 			}
 
+			// The CC-Schnitte loses a command that follows another one within microseconds.
+			// Commands are sent from several threads (routes, switching off accessories, automode, web clients),
+			// so they are serialized and sent with a minimal gap.
+			static const std::chrono::milliseconds MinimalSendGap;
+
 			Network::Serial serialLine;
+			std::mutex sendMutex;
+			std::chrono::steady_clock::time_point lastSend;
 
 			void Send(const unsigned char* buffer) override;
 			void Receiver() override;

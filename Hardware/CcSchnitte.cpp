@@ -19,6 +19,8 @@ along with RailControl; see the file LICENCE. If not see
 */
 
 #include "Hardware/CcSchnitte.h"
+#include <thread>
+
 #include "Utils/Utils.h"
 
 // OS X does not define B500000
@@ -30,6 +32,8 @@ along with RailControl; see the file LICENCE. If not see
 
 namespace Hardware
 {
+	const std::chrono::milliseconds CcSchnitte::MinimalSendGap(20);
+
 	CcSchnitte::CcSchnitte(const HardwareParams* params)
 	:	MaerklinCAN(params,
 			"CC-Schnitte / " + params->GetName() + " at serial port " + params->GetArg1(),
@@ -59,7 +63,15 @@ namespace Hardware
 			SetCommunicationError();
 			return;
 		}
-		if (serialLine.Send(buffer, CANCommandBufferLength) == -1)
+		std::lock_guard<std::mutex> guard(sendMutex);
+		const std::chrono::steady_clock::duration sinceLastSend = std::chrono::steady_clock::now() - lastSend;
+		if (sinceLastSend < MinimalSendGap)
+		{
+			std::this_thread::sleep_for(MinimalSendGap - sinceLastSend);
+		}
+		const ssize_t sent = serialLine.Send(buffer, CANCommandBufferLength);
+		lastSend = std::chrono::steady_clock::now();
+		if (sent == -1)
 		{
 			HardwareInterface::logger->Error(Languages::TextUnableToSendDataToControl);
 			SetCommunicationError();
