@@ -191,10 +191,10 @@ namespace Import
 			static int MinimalDistance(const PlannedTrack& track, const std::map<CellPosition,int>& distances);
 			static bool TrackSide(const PlannedTrack& track, const std::map<CellPosition,int>& distances, bool& after);
 			// finds start and destination block, the tracks behind them (recorded by Win-Digipet up to the far signal)
-			// and the direction of travel on the other tracks
+			// and the direction of travel on the other tracks. reverses is set if the train changes its direction within the route.
 			bool FindBlocks(const RouteData& route, TrackID& fromTrack, Orientation& fromOrientation,
 				TrackID& toTrack, Orientation& toOrientation, std::set<std::string>& behindTracks,
-				std::map<std::string,Orientation>& trackOrientations) const;
+				std::map<std::string,Orientation>& trackOrientations, bool& reverses) const;
 			static DataModel::Relation::Data SwitchState(const ItemReference& item, const int state);
 			static DataModel::Relation::Data SignalState(const ItemReference& item, const int state);
 
