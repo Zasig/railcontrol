@@ -657,17 +657,22 @@ namespace Server { namespace Web
 			{
 				HandleLayerSelector(arguments);
 			}
+			// These commands need a reply. Without one the browser keeps waiting on the connection,
+			// after a few clicks all connections of the browser are blocked and the web interface does not react any more.
 			else if (cmd.compare("stopallimmediately") == 0)
 			{
 				manager.LocoBaseStopAllImmediately(ControlTypeWebServer);
+				ReplyHtmlWithHeaderAndParagraph(Languages::TextStopAllLocos);
 			}
 			else if (cmd.compare("startall") == 0)
 			{
 				manager.LocoBaseStartAll();
+				ReplyHtmlWithHeaderAndParagraph(Languages::TextSetAllLocosToAutomode);
 			}
 			else if (cmd.compare("stopall") == 0)
 			{
 				manager.LocoBaseStopAll();
+				ReplyHtmlWithHeaderAndParagraph(Languages::TextSetAllLocosToManualMode);
 			}
 			else if (cmd.compare("savedatabase") == 0)
 			{

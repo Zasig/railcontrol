@@ -1631,7 +1631,8 @@ bool Manager::LocoBaseSpeed(const ControlType controlType,
 		}
 
 		const bool change = LocoBaseSpeedInternal(locoBase, speed);
-		if (!change)
+		// A stop is always sent, the loco may still drive with a speed that RailControl does not know
+		if (!change && (speed != MinSpeed))
 		{
 			return true;
 		}
@@ -5252,23 +5253,46 @@ bool Manager::LocoBaseStopAll()
 	return true;
 }
 
-void Manager::LocoBaseStopAllImmediately(__attribute__((unused)) const ControlType controlType)
+void Manager::LocoBaseStopAllImmediately(const ControlType controlType)
 {
+	// The speed 0 is sent to the controls for every loco, even if RailControl already knows the speed 0.
+	// After a booster stop the command station may still hold the old speed of a loco.
+	struct StopData
+	{
+		ControlID controlID;
+		LocoID locoID;
+		LocoType locoType;
+		Protocol protocol;
+		Address address;
+		Address serverAddress;
+		std::string name;
+	};
+	std::vector<StopData> stopData;
+	auto collect = [&stopData, this](LocoBase* locoBase)
+	{
+		LocoBaseSpeedInternal(locoBase, MinSpeed);
+		stopData.push_back({ locoBase->GetControlID(), locoBase->GetID(), locoBase->GetLocoType(),
+			locoBase->GetProtocol(), locoBase->GetAddress(), locoBase->GetServerAddress(), locoBase->GetName() });
+	};
 	{
 		std::lock_guard<std::mutex> guard(locoMutex);
 		for (auto& loco : locos)
 		{
-			LocoBaseSpeedInternal(loco.second, MinSpeed);
+			collect(loco.second);
 		}
 	}
 	{
 		std::lock_guard<std::mutex> guard(multipleUnitMutex);
 		for (auto& multipleUnit : multipleUnits)
 		{
-			LocoBaseSpeedInternal(multipleUnit.second, MinSpeed);
+			collect(multipleUnit.second);
 		}
 	}
-	// FIXME: publishing is missing
+	for (auto& data : stopData)
+	{
+		LocoBasePublishSpeed(controlType, data.controlID, data.locoID, data.locoType, data.protocol,
+			data.address, data.serverAddress, data.name, MinSpeed);
+	}
 }
 
 bool Manager::LocoBaseAddTimeTable(const ObjectIdentifier& locoBaseIdentifier,
