@@ -941,6 +941,15 @@ class Languages
 			TextZ21Type,
 			TextZ21Unknown,
 			TextZ21White2013,
+			TextWdpImport,
+			TextWdpImportFile,
+			TextWdpImportLocos,
+			TextWdpImportAccessories,
+			TextWdpImportFeedbacks,
+			TextWdpImportFinished,
+			TextWdpImportFailed,
+			TextWdpImportNoFile,
+			TextWdpImportMessage,
 			MaxTexts
 		};
 

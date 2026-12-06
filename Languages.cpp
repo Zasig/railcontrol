@@ -941,6 +941,15 @@ const char* Languages::languages[MaxTexts][MaxLanguages] =
 /* TextZ21Type */ { "Connected to a {0} with firmware version {1}", "Verbunden mit einer {0} mit Firmware version {1}", "Conectado a {0} con firmware versión {1}" },
 /* TextZ21Unknown */ { "unknown Z21", "unbekannten Z21", "Z21 desconocido" },
 /* TextZ21White2013 */ { "white z21", "weissen z21", "z21 blanco" },
+/* TextWdpImport */ { "Import Win-Digipet project", "Win-Digipet Projekt importieren", "Importar proyecto Win-Digipet" },
+/* TextWdpImportFile */ { "Project folder as ZIP file", "Projektordner als ZIP-Datei", "Carpeta del proyecto como archivo ZIP" },
+/* TextWdpImportLocos */ { "Import locos", "Lokomotiven importieren", "Importar locomotoras" },
+/* TextWdpImportAccessories */ { "Import switches, signals and accessories", "Weichen, Signale und Zubehör importieren", "Importar desvíos, señales y accesorios" },
+/* TextWdpImportFeedbacks */ { "Import feedbacks", "Rückmelder importieren", "Importar retroalimentaciones" },
+/* TextWdpImportFinished */ { "Import finished: {0} locos, {1} switches, {2} signals, {3} accessories, {4} feedbacks created, {5} skipped", "Import abgeschlossen: {0} Loks, {1} Weichen, {2} Signale, {3} Zubehör, {4} Rückmelder angelegt, {5} übersprungen", "Importación terminada: {0} locomotoras, {1} desvíos, {2} señales, {3} accesorios, {4} retroalimentaciones creados, {5} omitidos" },
+/* TextWdpImportFailed */ { "Import failed: {0}", "Import fehlgeschlagen: {0}", "Importación fallida: {0}" },
+/* TextWdpImportNoFile */ { "No file uploaded", "Keine Datei hochgeladen", "Ningún archivo subido" },
+/* TextWdpImportMessage */ { "Win-Digipet import: {0}", "Win-Digipet Import: {0}", "Importación Win-Digipet: {0}" },
 // /* Text */ { "", "", "" },
 };
 

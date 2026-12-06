@@ -176,6 +176,12 @@ Hardware/Virtual.h
 Hardware/Z21.h
 Hardware/ZLib.cpp
 Hardware/ZLib.h
+Import/JetDatabase.cpp
+Import/JetDatabase.h
+Import/WinDigipetImport.cpp
+Import/WinDigipetImport.h
+Import/ZipArchive.cpp
+Import/ZipArchive.h
 Languages.cpp
 Languages.h
 Logger/Logger.cpp
