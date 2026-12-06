@@ -946,11 +946,12 @@ const char* Languages::languages[MaxTexts][MaxLanguages] =
 /* TextWdpImportLocos */ { "Import locos", "Lokomotiven importieren", "Importar locomotoras" },
 /* TextWdpImportAccessories */ { "Import switches, signals and accessories", "Weichen, Signale und Zubehör importieren", "Importar desvíos, señales y accesorios" },
 /* TextWdpImportFeedbacks */ { "Import feedbacks", "Rückmelder importieren", "Importar retroalimentaciones" },
-/* TextWdpImportFinished */ { "Import finished: {0} locos, {1} switches, {2} signals, {3} accessories, {4} feedbacks, {6} tracks created, {5} skipped", "Import abgeschlossen: {0} Loks, {1} Weichen, {2} Signale, {3} Zubehör, {4} Rückmelder, {6} Gleise angelegt, {5} übersprungen", "Importación terminada: {0} locomotoras, {1} desvíos, {2} señales, {3} accesorios, {4} retroalimentaciones, {6} vías creados, {5} omitidos" },
+/* TextWdpImportFinished */ { "Import finished: {0} locos, {1} switches, {2} signals, {3} accessories, {4} feedbacks, {6} tracks, {7} routes created, {5} skipped", "Import abgeschlossen: {0} Loks, {1} Weichen, {2} Signale, {3} Zubehör, {4} Rückmelder, {6} Gleise, {7} Fahrstraßen angelegt, {5} übersprungen", "Importación terminada: {0} locomotoras, {1} desvíos, {2} señales, {3} accesorios, {4} retroalimentaciones, {6} vías, {7} itinerarios creados, {5} omitidos" },
 /* TextWdpImportFailed */ { "Import failed: {0}", "Import fehlgeschlagen: {0}", "Importación fallida: {0}" },
 /* TextWdpImportNoFile */ { "No file uploaded", "Keine Datei hochgeladen", "Ningún archivo subido" },
 /* TextWdpImportMessage */ { "Win-Digipet import: {0}", "Win-Digipet Import: {0}", "Importación Win-Digipet: {0}" },
 /* TextWdpImportTracks */ { "Import track layout", "Gleisplan importieren", "Importar plano de vías" },
+/* TextWdpImportRoutes */ { "Import routes", "Fahrstraßen importieren", "Importar itinerarios" },
 // /* Text */ { "", "", "" },
 };
 

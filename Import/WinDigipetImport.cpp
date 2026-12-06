@@ -19,6 +19,7 @@ along with RailControl; see the file LICENCE. If not see
 */
 
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -297,7 +298,7 @@ namespace Import
 		{
 			ImportLocos(zip, options, result);
 		}
-		if (options.accessories || options.feedbacks || options.tracks)
+		if (options.accessories || options.feedbacks || options.tracks || options.routes)
 		{
 			ImportPlan(zip, options, result);
 		}
@@ -440,6 +441,7 @@ namespace Import
 		{
 			set<string> done; // type + address, items can be shown more than once in the plan
 			map<string,string> usedNames; // name -> key
+			map<string,vector<ItemReference>> keyItems; // key -> created items
 			// the second cell of a double slip switch (k) carries the same addresses as the first cell (K)
 			map<string,const PlanEntry*> slipSecondCells;
 			for (auto& entry : entries)
@@ -459,6 +461,11 @@ namespace Import
 				if (done.count(key))
 				{
 					// item drawn more than once: the additional cells of signals become tracks
+					auto known = keyItems.find(key);
+					if (known != keyItems.end())
+					{
+						cellItems[CellPosition(entry.x, entry.y)] = known->second;
+					}
 					const unsigned int line = LineThrough(entry);
 					if (IsSignal(entry) || line != SideNone)
 					{
@@ -475,11 +482,13 @@ namespace Import
 					name += " (" + to_string(entry.address1) + ")";
 				}
 				usedNames[name] = key;
+				vector<ItemReference> items;
 				switch (entry.type)
 				{
 					case 'W': // turnout
 					case 'G': // turnout (other symbol set)
 						CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result);
+						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
 						break;
 
 					case 'D': // three way turnout, uses two consecutive addresses
@@ -489,10 +498,12 @@ namespace Import
 								+ to_string(entry.address1) + "/" + to_string(entry.address2) + " not consecutive, check second address");
 						}
 						CreateSwitch(entry, name, static_cast<Address>(entry.address1), true, options, result);
+						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
 						break;
 
 					case 'K': // double slip switch, two drives
 						CreateSwitch(entry, name + " 1", static_cast<Address>(entry.address1), false, options, result);
+						items.push_back({ ObjectTypeSwitch, name + " 1", entry.type, 1, false });
 						if (entry.address2 > 0)
 						{
 							// place the second drive on the second cell if available, otherwise both drives would share a cell
@@ -503,6 +514,7 @@ namespace Import
 								secondEntry.x = entry.x + 1;
 							}
 							CreateSwitch(secondEntry, name + " 2", static_cast<Address>(entry.address2), false, options, result);
+							items.push_back({ ObjectTypeSwitch, name + " 2", entry.type, 2, false });
 						}
 						break;
 
@@ -510,18 +522,22 @@ namespace Import
 						break;
 
 					case 'M': // multi aspect signal with two addresses
-						CreateSignal(entry, name, (entry.address2 == entry.address1 + 1) ? DataModel::SignalTypeDeHVMain : DataModel::SignalTypeSimpleRight, options, result);
+					{
+						const bool multiAspect = (entry.address2 == entry.address1 + 1);
+						const string signalName = CreateSignal(entry, name, multiAspect ? DataModel::SignalTypeDeHVMain : DataModel::SignalTypeSimpleRight, options, result);
+						items.push_back({ ObjectTypeSignal, signalName, entry.type, 0, multiAspect });
+					}
 						break;
 
 					case 'V': // block signal
-						CreateSignal(entry, name, DataModel::SignalTypeSimpleRight, options, result);
+						items.push_back({ ObjectTypeSignal, CreateSignal(entry, name, DataModel::SignalTypeSimpleRight, options, result), entry.type, 0, false });
 						break;
 
 					case 'S': // switchable item: signal or accessory
 					{
 						if (IsSignal(entry))
 						{
-							CreateSignal(entry, name, DataModel::SignalTypeSimpleRight, options, result);
+							items.push_back({ ObjectTypeSignal, CreateSignal(entry, name, DataModel::SignalTypeSimpleRight, options, result), entry.type, 0, false });
 						}
 						else
 						{
@@ -533,7 +549,7 @@ namespace Import
 								AddTrackFillCell(entry, line);
 								position = FreeNeighbour(entry, line);
 							}
-							CreateAccessory(entry, name, position, options, result);
+							items.push_back({ ObjectTypeAccessory, CreateAccessory(entry, name, position, options, result), entry.type, 0, false });
 						}
 						break;
 					}
@@ -544,8 +560,23 @@ namespace Import
 						++result.skipped;
 						break;
 				}
-			}
-		}
+				cellItems[CellPosition(entry.x, entry.y)] = items;
+				keyItems[key] = items;
+				}
+				// the second cell of a double slip switch refers to the drives of the first cell
+				for (auto& entry : entries)
+				{
+					if (entry.type != 'k')
+					{
+						continue;
+					}
+					auto first = keyItems.find("K" + to_string(entry.address1) + entry.name);
+					if (first != keyItems.end())
+					{
+						cellItems[CellPosition(entry.x, entry.y)] = first->second;
+					}
+				}
+				}
 
 		else
 		{
@@ -596,15 +627,29 @@ namespace Import
 			}
 		}
 
+		if (options.routes)
+		{
+			LoadRoutes(zip, result);
+		}
+		PlanTracks(entries);
+		AssignSignalsToTracks();
 		if (options.tracks)
 		{
-			ImportTracks(entries, options, result);
+			ImportTracks(result);
+		}
+		if (options.routes)
+		{
+			ImportRoutes(result);
 		}
 		grid.clear();
 		connections.clear();
 		trackFillCells.clear();
 		movedCells.clear();
-	}
+		cellItems.clear();
+		plannedTracks.clear();
+		trackCells.clear();
+		routes.clear();
+		}
 
 	void WinDigipetImport::AddTrackFillCell(const PlanEntry& entry, const unsigned int line)
 	{
@@ -892,9 +937,10 @@ namespace Import
 		return IsTrackCell(entry) && !IsSwitchCell(entry) && !IsSignal(entry);
 	}
 
-	void WinDigipetImport::ImportTracks(const vector<PlanEntry>& entries, const Options& options, Result& result)
+	void WinDigipetImport::PlanTracks(const vector<PlanEntry>& entries)
 	{
-		(void)options;
+		plannedTracks.clear();
+		trackCells.clear();
 		set<CellPosition> done;
 		for (auto& entry : entries)
 		{
@@ -905,7 +951,11 @@ namespace Import
 			}
 			done.insert(position);
 			const unsigned int cellConnections = Connections(entry);
-			DataModel::LayoutItem::LayoutRotation rotation = DataModel::LayoutItem::Rotation0;
+			PlannedTrack track;
+			track.x = entry.x;
+			track.y = entry.y;
+			track.length = 1;
+			track.contact = 0;
 			switch (cellConnections)
 			{
 				case SideWest | SideSouth:
@@ -916,22 +966,25 @@ namespace Import
 					switch (cellConnections)
 					{
 						case SideWest | SideNorth:
-							rotation = DataModel::LayoutItem::Rotation90;
+							track.rotation = DataModel::LayoutItem::Rotation90;
 							break;
 
 						case SideNorth | SideEast:
-							rotation = DataModel::LayoutItem::Rotation180;
+							track.rotation = DataModel::LayoutItem::Rotation180;
 							break;
 
 						case SideEast | SideSouth:
-							rotation = DataModel::LayoutItem::Rotation270;
+							track.rotation = DataModel::LayoutItem::Rotation270;
 							break;
 
 						default:
+							track.rotation = DataModel::LayoutItem::Rotation0;
 							break;
 					}
-					CreateTrack("Track " + to_string(entry.x) + "/" + to_string(entry.y), string(), entry.x, entry.y,
-						DataModel::LayoutItem::Height1, rotation, DataModel::TrackTypeTurn, 0, result);
+					track.name = "Track " + to_string(entry.x) + "/" + to_string(entry.y);
+					track.type = DataModel::TrackTypeTurn;
+					trackCells[position] = plannedTracks.size();
+					plannedTracks.push_back(track);
 					continue;
 				}
 
@@ -943,10 +996,10 @@ namespace Import
 			const bool horizontal = (cellConnections != (SideNorth | SideSouth));
 			const int dx = horizontal ? 1 : 0;
 			const int dy = horizontal ? 0 : 1;
-			DataModel::LayoutItem::LayoutItemSize length = 1;
-			while (length < DataModel::Track::MaxLength)
+			trackCells[position] = plannedTracks.size();
+			while (track.length < DataModel::Track::MaxLength)
 			{
-				const CellPosition next(entry.x + dx * length, entry.y + dy * length);
+				const CellPosition next(entry.x + dx * track.length, entry.y + dy * track.length);
 				auto nextEntry = grid.find(next);
 				if (nextEntry == grid.end() || done.count(next))
 				{
@@ -958,30 +1011,104 @@ namespace Import
 					break;
 				}
 				done.insert(next);
-				++length;
+				trackCells[next] = plannedTracks.size();
+				++track.length;
 			}
-			rotation = horizontal ? DataModel::LayoutItem::Rotation90 : DataModel::LayoutItem::Rotation0;
-			const string name = entry.contact > 0
-				? "Block RM " + to_string(entry.contact) + " (" + to_string(entry.x) + "/" + to_string(entry.y) + ")"
-				: "Track " + to_string(entry.x) + "/" + to_string(entry.y);
-			CreateTrack(name, entry.contact > 0 ? "RM " + to_string(entry.contact) : string(), entry.x, entry.y, length, rotation, DataModel::TrackTypeStraight, entry.contact, result);
+			track.rotation = horizontal ? DataModel::LayoutItem::Rotation90 : DataModel::LayoutItem::Rotation0;
+			track.type = DataModel::TrackTypeStraight;
+			track.contact = entry.contact;
+			if (entry.contact > 0)
+			{
+				track.name = "Block RM " + to_string(entry.contact) + " (" + to_string(entry.x) + "/" + to_string(entry.y) + ")";
+				track.displayName = "RM " + to_string(entry.contact);
+			}
+			else
+			{
+				track.name = "Track " + to_string(entry.x) + "/" + to_string(entry.y);
+			}
+			plannedTracks.push_back(track);
 		}
 	}
 
-	void WinDigipetImport::CreateTrack(const string& name, const string& displayName, const int x, const int y,
-		const DataModel::LayoutItem::LayoutItemSize length, const DataModel::LayoutItem::LayoutRotation rotation,
-		const DataModel::TrackType type, const int contact, Result& result)
+	void WinDigipetImport::AssignSignalsToTracks()
 	{
-		if (manager.TrackListIdByName().count(name))
+		// the start signal of a route belongs to the start block of the route
+		set<string> assigned;
+		for (auto& route : routes)
+		{
+			if (route.startContact <= 0)
+			{
+				continue;
+			}
+			for (auto& cell : route.cells)
+			{
+				if (!cell.start)
+				{
+					continue;
+				}
+				auto items = cellItems.find(CellPosition(cell.x, cell.y));
+				if (items == cellItems.end())
+				{
+					continue;
+				}
+				for (auto& item : items->second)
+				{
+					if (item.type != ObjectTypeSignal || assigned.count(item.name))
+					{
+						continue;
+					}
+					// nearest block track with the contact of the start block
+					PlannedTrack* best = nullptr;
+					int bestDistance = 0;
+					for (auto& track : plannedTracks)
+					{
+						if (track.contact != route.startContact)
+						{
+							continue;
+						}
+						const bool horizontal = (track.rotation == DataModel::LayoutItem::Rotation90);
+						for (int i = 0; i < static_cast<int>(track.length); ++i)
+						{
+							const int x = track.x + (horizontal ? i : 0);
+							const int y = track.y + (horizontal ? 0 : i);
+							const int distance = abs(x - cell.x) + abs(y - cell.y);
+							if (!best || distance < bestDistance)
+							{
+								best = &track;
+								bestDistance = distance;
+							}
+						}
+					}
+					if (best && bestDistance <= 3)
+					{
+						best->signals.push_back(item.name);
+						assigned.insert(item.name);
+					}
+				}
+			}
+		}
+	}
+
+	void WinDigipetImport::ImportTracks(Result& result)
+	{
+		for (auto& track : plannedTracks)
+		{
+			CreateTrack(track, result);
+		}
+	}
+
+	void WinDigipetImport::CreateTrack(const PlannedTrack& track, Result& result)
+	{
+		if (manager.TrackListIdByName().count(track.name))
 		{
 			++result.skipped;
 			return;
 		}
 		vector<DataModel::Relation*> feedbacks;
-		if (contact > 0)
+		if (track.contact > 0)
 		{
 			const map<string,DataModel::Feedback*> existing = manager.FeedbackListByName();
-			auto feedback = existing.find("RM " + to_string(contact));
+			auto feedback = existing.find("RM " + to_string(track.contact));
 			if (feedback != existing.end())
 			{
 				feedbacks.push_back(new DataModel::Relation(&manager,
@@ -990,22 +1117,590 @@ namespace Import
 					DataModel::Relation::RelationTypeTrackFeedback));
 			}
 		}
-		const vector<DataModel::Relation*> signals;
+		vector<DataModel::Relation*> signals;
+		if (!track.signals.empty())
+		{
+			const map<string,DataModel::AccessoryConfig> existing = manager.SignalConfigByName();
+			for (auto& signalName : track.signals)
+			{
+				auto signal = existing.find(signalName);
+				if (signal == existing.end())
+				{
+					continue;
+				}
+				signals.push_back(new DataModel::Relation(&manager,
+					DataModel::ObjectIdentifier(ObjectTypeTrack, TrackNone),
+					DataModel::ObjectIdentifier(ObjectTypeSignal, signal->second.GetObjectIdentifier().GetObjectID()),
+					DataModel::Relation::RelationTypeTrackSignal));
+			}
+		}
 		string saveResult;
-		if (!manager.TrackSave(TrackNone, name, !displayName.empty(), displayName,
-			static_cast<DataModel::LayoutItem::LayoutPosition>(x), static_cast<DataModel::LayoutItem::LayoutPosition>(y),
-			LayerUndeletable, length, rotation, type, TrackNone, feedbacks, signals,
+		if (!manager.TrackSave(TrackNone, track.name, !track.displayName.empty(), track.displayName,
+			static_cast<DataModel::LayoutItem::LayoutPosition>(track.x), static_cast<DataModel::LayoutItem::LayoutPosition>(track.y),
+			LayerUndeletable, track.length, track.rotation, track.type, TrackNone, feedbacks, signals,
 			DataModel::SelectRouteSystemDefault, true, false, saveResult))
 		{
 			for (auto relation : feedbacks)
 			{
 				delete relation;
 			}
-			result.messages.push_back("Track " + name + ": " + saveResult);
+			for (auto relation : signals)
+			{
+				delete relation;
+			}
+			result.messages.push_back("Track " + track.name + ": " + saveResult);
 			++result.skipped;
 			return;
 		}
 		++result.tracksCreated;
+	}
+
+	void WinDigipetImport::LoadRoutes(const ZipArchive& zip, Result& result)
+	{
+		routes.clear();
+		if (!zip.Find("WDROUTES.MDB"))
+		{
+			result.messages.push_back("WDROUTES.MDB not found, no routes imported");
+			return;
+		}
+		string data;
+		string error;
+		JetDatabase database;
+		JetTable table;
+		if (!zip.Extract("WDROUTES.MDB", data, error) || !database.Open(data, error) || !database.ReadTable("Routes", table, error))
+		{
+			result.messages.push_back("WDROUTES.MDB: " + error);
+			return;
+		}
+		set<string> usedRouteNames;
+		for (size_t row = 0; row < table.rows.size(); ++row)
+		{
+			RouteData route;
+			string idText = Trim(table.Get(row, "IDText"));
+			string description = Trim(table.Get(row, "Beschreibung"));
+			// '<' and '>' are used by Win-Digipet as separator between start and destination
+			for (auto& c : idText)
+			{
+				if (c == '<' || c == '>')
+				{
+					c = '-';
+				}
+			}
+			for (auto& c : description)
+			{
+				if (c == '<' || c == '>')
+				{
+					c = '-';
+				}
+			}
+			route.name = description.empty() ? "Route " + idText : idText + " " + description;
+			// Win-Digipet allows several routes with the same text (alternative ways)
+			const string baseName = route.name;
+			for (unsigned int number = 2; usedRouteNames.count(route.name); ++number)
+			{
+				route.name = baseName + " (" + to_string(number) + ")";
+			}
+			usedRouteNames.insert(route.name);
+			route.startContact = table.GetInt(row, "StartK");
+			route.destinationContact = table.GetInt(row, "ZielK");
+			const vector<string> brake = Split(table.Get(row, "txtBrems"), '/');
+			route.reducedContact = brake.empty() ? 0 : ToInt(brake[0]);
+			// Felder: type/contact/x/y/drawing/state/start flag/symbol number, separated by '#'
+			for (auto& field : Split(table.Get(row, "Felder"), '#'))
+			{
+				const vector<string> parts = Split(field, '/');
+				if (parts.size() < 7 || parts[0].size() != 1)
+				{
+					continue;
+				}
+				RouteCell cell;
+				cell.type = parts[0][0];
+				cell.contact = ToInt(parts[1]);
+				cell.x = ToInt(parts[2]);
+				cell.y = ToInt(parts[3]);
+				cell.state = ToInt(parts[5]);
+				cell.start = (ToInt(parts[6]) == 1);
+				route.cells.push_back(cell);
+			}
+			routes.push_back(route);
+		}
+	}
+
+	DataModel::Relation::Data WinDigipetImport::SwitchState(const ItemReference& item, const int state)
+	{
+		// Win-Digipet state 1 is red (diverging), 2 is green (straight)
+		int value = state;
+		if (item.drive > 0)
+		{
+			// double slip switch: state 1 = 1/1, 2 = 1/2, 3 = 2/2, 4 = 2/1 for the two drives
+			static const int drive1[] = { 1, 1, 2, 2 };
+			static const int drive2[] = { 1, 2, 2, 1 };
+			const int index = (state >= 1 && state <= 4) ? state - 1 : 0;
+			value = (item.drive == 1) ? drive1[index] : drive2[index];
+		}
+		else if (item.planType == 'D')
+		{
+			// three way switch: state 1 and 3 are the diverging tracks, 2 is straight
+			switch (state)
+			{
+				case 2:
+					return DataModel::SwitchStateStraight;
+
+				case 3:
+					return DataModel::SwitchStateThird;
+
+				default:
+					return DataModel::SwitchStateTurnout;
+			}
+		}
+		return (value == 2) ? DataModel::SwitchStateStraight : DataModel::SwitchStateTurnout;
+	}
+
+	DataModel::Relation::Data WinDigipetImport::SignalState(const ItemReference& item, const int state)
+	{
+		switch (state)
+		{
+			case 1:
+				return DataModel::SignalStateStop;
+
+			case 3:
+				return item.multiAspect ? DataModel::SignalStateAspect2 : DataModel::SignalStateClear;
+
+			default:
+				return DataModel::SignalStateClear;
+		}
+	}
+
+	const WinDigipetImport::PlannedTrack* WinDigipetImport::RouteBlock(const int contact, const set<CellPosition>& routeCells) const
+	{
+		// the straight track with the contact that has most cells in the route
+		const PlannedTrack* best = nullptr;
+		int bestCount = 0;
+		for (auto& track : plannedTracks)
+		{
+			if (contact <= 0 || track.contact != contact || track.type != DataModel::TrackTypeStraight)
+			{
+				continue;
+			}
+			const bool horizontal = (track.rotation == DataModel::LayoutItem::Rotation90);
+			int count = 0;
+			for (int i = 0; i < static_cast<int>(track.length); ++i)
+			{
+				count += static_cast<int>(routeCells.count(CellPosition(track.x + (horizontal ? i : 0), track.y + (horizontal ? 0 : i))));
+			}
+			if (count > bestCount)
+			{
+				best = &track;
+				bestCount = count;
+			}
+		}
+		return best;
+	}
+
+	map<WinDigipetImport::CellPosition,int> WinDigipetImport::RouteDistances(const PlannedTrack& track, const set<CellPosition>& routeCells,
+		const PlannedTrack* blocked) const
+	{
+		// shortest paths along the track connections, starting at all cells of the track. Cells of the route cost 1,
+		// other cells of the plan 5: Win-Digipet does not record all cells of a route, the gaps are bridged.
+		const int RouteCost = 1;
+		const int GapCost = 10;
+		static const struct
+		{
+			unsigned int side;
+			int dx;
+			int dy;
+		} Directions[] = { { SideNorth, 0, -1 }, { SideEast, 1, 0 }, { SideSouth, 0, 1 }, { SideWest, -1, 0 } };
+		map<CellPosition,int> distances;
+		set<std::pair<int,CellPosition>> queue;
+		const bool horizontal = (track.rotation == DataModel::LayoutItem::Rotation90);
+		for (int i = 0; i < static_cast<int>(track.length); ++i)
+		{
+			const CellPosition position(track.x + (horizontal ? i : 0), track.y + (horizontal ? 0 : i));
+			distances[position] = 0;
+			queue.insert(std::make_pair(0, position));
+		}
+		while (!queue.empty())
+		{
+			const std::pair<int,CellPosition> current = *queue.begin();
+			queue.erase(queue.begin());
+			const unsigned int currentSides = SearchSides(current.second);
+			for (auto& direction : Directions)
+			{
+				if (!(currentSides & direction.side))
+				{
+					continue;
+				}
+				const CellPosition neighbour(current.second.first + direction.dx, current.second.second + direction.dy);
+				if (!grid.count(neighbour) && !trackCells.count(neighbour))
+				{
+					continue;
+				}
+				if (blocked)
+				{
+					auto neighbourTrack = trackCells.find(neighbour);
+					if (neighbourTrack != trackCells.end() && &plannedTracks[neighbourTrack->second] == blocked)
+					{
+						continue;
+					}
+				}
+				if (!(SearchSides(neighbour) & Opposite(direction.side)))
+				{
+					continue;
+				}
+				const int distance = current.first + (routeCells.count(neighbour) ? RouteCost : GapCost);
+				auto known = distances.find(neighbour);
+				if (known != distances.end())
+				{
+					if (known->second <= distance)
+					{
+						continue;
+					}
+					queue.erase(std::make_pair(known->second, neighbour));
+				}
+				distances[neighbour] = distance;
+				queue.insert(std::make_pair(distance, neighbour));
+			}
+		}
+		return distances;
+	}
+
+	bool WinDigipetImport::TrackSide(const PlannedTrack& track, const map<CellPosition,int>& distances, bool& after)
+	{
+		// which end of the track is nearer to the other block: before (west / north) or after (east / south)
+		const bool horizontal = (track.rotation == DataModel::LayoutItem::Rotation90);
+		const int dx = horizontal ? 1 : 0;
+		const int dy = horizontal ? 0 : 1;
+		const int length = static_cast<int>(track.length);
+		auto before = distances.find(CellPosition(track.x - dx, track.y - dy));
+		auto behind = distances.find(CellPosition(track.x + dx * length, track.y + dy * length));
+		const bool hasBefore = (before != distances.end());
+		const bool hasBehind = (behind != distances.end());
+		if (!hasBefore && !hasBehind)
+		{
+			return false;
+		}
+		if (hasBefore && hasBehind)
+		{
+			if (before->second == behind->second)
+			{
+				return false;
+			}
+			after = (behind->second < before->second);
+			return true;
+		}
+		after = hasBehind;
+		return true;
+	}
+
+	unsigned int WinDigipetImport::SearchSides(const CellPosition& position) const
+	{
+		auto known = connections.find(position);
+		if (known != connections.end())
+		{
+			return known->second;
+		}
+		// cells of straight tracks (e.g. signals) connect along the track, other cells (e.g. switches) to all sides
+		auto track = trackCells.find(position);
+		if (track != trackCells.end() && plannedTracks[track->second].type == DataModel::TrackTypeStraight)
+		{
+			return (plannedTracks[track->second].rotation == DataModel::LayoutItem::Rotation90) ? (SideEast | SideWest) : (SideNorth | SideSouth);
+		}
+		return SideNorth | SideEast | SideSouth | SideWest;
+	}
+
+	int WinDigipetImport::MinimalDistance(const PlannedTrack& track, const map<CellPosition,int>& distances)
+	{
+		int minimal = std::numeric_limits<int>::max();
+		const bool horizontal = (track.rotation == DataModel::LayoutItem::Rotation90);
+		for (int i = 0; i < static_cast<int>(track.length); ++i)
+		{
+			auto distance = distances.find(CellPosition(track.x + (horizontal ? i : 0), track.y + (horizontal ? 0 : i)));
+			if (distance != distances.end() && distance->second < minimal)
+			{
+				minimal = distance->second;
+			}
+		}
+		return minimal;
+	}
+
+	bool WinDigipetImport::FindBlocks(const RouteData& route, TrackID& fromTrack, Orientation& fromOrientation,
+		TrackID& toTrack, Orientation& toOrientation, set<string>& behindTracks,
+		map<string,Orientation>& trackOrientations) const
+	{
+		// cells of the route: recorded cells and all cells with a contact of the route (contact tracks are not always recorded)
+		set<int> contacts;
+		set<CellPosition> routeCells;
+		for (auto& cell : route.cells)
+		{
+			routeCells.insert(CellPosition(cell.x, cell.y));
+			if (cell.contact > 0)
+			{
+				contacts.insert(cell.contact);
+			}
+		}
+		contacts.insert(route.startContact);
+		contacts.insert(route.destinationContact);
+		for (auto& cell : grid)
+		{
+			if (cell.second->contact > 0 && contacts.count(cell.second->contact))
+			{
+				routeCells.insert(cell.first);
+			}
+		}
+		// Win-Digipet does not record all plain cells: add cells that lie between two cells of the route
+		for (unsigned int round = 0; round < 3; ++round)
+		{
+			vector<CellPosition> gaps;
+			for (auto& cell : grid)
+			{
+				if (routeCells.count(cell.first))
+				{
+					continue;
+				}
+				const unsigned int sides = SearchSides(cell.first);
+				const int x = cell.first.first;
+				const int y = cell.first.second;
+				if ((sides == (SideEast | SideWest) && routeCells.count(CellPosition(x - 1, y)) && routeCells.count(CellPosition(x + 1, y)))
+					|| (sides == (SideNorth | SideSouth) && routeCells.count(CellPosition(x, y - 1)) && routeCells.count(CellPosition(x, y + 1))))
+				{
+					gaps.push_back(cell.first);
+				}
+			}
+			if (gaps.empty())
+			{
+				break;
+			}
+			routeCells.insert(gaps.begin(), gaps.end());
+		}
+		const PlannedTrack* from = RouteBlock(route.startContact, routeCells);
+		const PlannedTrack* to = RouteBlock(route.destinationContact, routeCells);
+		if (!from || !to || from == to)
+		{
+			return false;
+		}
+		bool fromAfter;
+		bool toAfter;
+		const map<CellPosition,int> fromDistances = RouteDistances(*from, routeCells);
+		const map<CellPosition,int> toDistances = RouteDistances(*to, routeCells);
+		if (!TrackSide(*from, toDistances, fromAfter) || !TrackSide(*to, fromDistances, toAfter))
+		{
+			return false;
+		}
+		// tracks of the route that can only be reached through the destination (or start) block lie behind it
+		const map<CellPosition,int> fromDistancesBlocked = RouteDistances(*from, routeCells, to);
+		const map<CellPosition,int> toDistancesBlocked = RouteDistances(*to, routeCells, from);
+		const int fromToDistance = MinimalDistance(*to, fromDistances);
+		const int toFromDistance = MinimalDistance(*from, toDistances);
+		for (auto& track : plannedTracks)
+		{
+			if (&track == from || &track == to)
+			{
+				continue;
+			}
+			if (MinimalDistance(track, fromDistancesBlocked) > fromToDistance
+				|| MinimalDistance(track, toDistancesBlocked) > toFromDistance)
+			{
+				behindTracks.insert(track.name);
+				continue;
+			}
+			// the end nearer to the start block is passed first, travelling east or south is called right
+			bool after;
+			if (TrackSide(track, fromDistances, after))
+			{
+				trackOrientations[track.name] = after ? OrientationLeft : OrientationRight;
+			}
+		}
+		const map<string,TrackID> tracks = manager.TrackListIdByName();
+		auto fromId = tracks.find(from->name);
+		auto toId = tracks.find(to->name);
+		if (fromId == tracks.end() || toId == tracks.end())
+		{
+			return false;
+		}
+		fromTrack = fromId->second;
+		toTrack = toId->second;
+		// travelling east or south is called right: leaving the start block at its end, entering the destination at its start
+		fromOrientation = fromAfter ? OrientationRight : OrientationLeft;
+		toOrientation = toAfter ? OrientationLeft : OrientationRight;
+		return true;
+	}
+
+	void WinDigipetImport::ImportRoutes(Result& result)
+	{
+		const map<string,TrackID> tracks = manager.TrackListIdByName();
+		const map<string,DataModel::AccessoryConfig> switches = manager.SwitchConfigByName();
+		const map<string,DataModel::AccessoryConfig> signals = manager.SignalConfigByName();
+		const map<string,DataModel::AccessoryConfig> accessories = manager.AccessoryConfigByName();
+		const map<string,DataModel::Feedback*> feedbacks = manager.FeedbackListByName();
+		const map<string,DataModel::Route*> existingRoutes = manager.RouteListByName();
+		for (auto& route : routes)
+		{
+			if (existingRoutes.count(route.name))
+			{
+				++result.skipped;
+				continue;
+			}
+			if (route.cells.empty())
+			{
+				result.messages.push_back("Route " + route.name + " skipped: no recorded track");
+				++result.skipped;
+				continue;
+			}
+			TrackID fromTrack = TrackNone;
+			TrackID toTrack = TrackNone;
+			Orientation fromOrientation = OrientationRight;
+			Orientation toOrientation = OrientationRight;
+			set<string> behindTracks;
+			map<string,Orientation> trackOrientations;
+			const bool automode = FindBlocks(route, fromTrack, fromOrientation, toTrack, toOrientation, behindTracks, trackOrientations);
+
+			typedef std::pair<DataModel::ObjectIdentifier,DataModel::Relation::Data> StateOfObject;
+			vector<StateOfObject> switchStates;
+			vector<StateOfObject> accessoryStates;
+			vector<StateOfObject> trackStates;
+			vector<StateOfObject> signalStates;
+			set<string> used;
+			set<TrackID> usedTracks;
+			bool complete = true;
+			// the first cell of a double slip switch defines the state of both drives, the second cell is used as fallback
+			for (unsigned int pass = 0; pass < 2; ++pass)
+			{
+				for (auto& cell : route.cells)
+				{
+					if ((pass == 1) != (cell.type == 'k'))
+					{
+						continue;
+					}
+					const CellPosition position(cell.x, cell.y);
+					auto track = trackCells.find(position);
+					if (track != trackCells.end())
+					{
+						const string& trackName = plannedTracks[track->second].name;
+						auto id = tracks.find(trackName);
+						if (id != tracks.end() && !behindTracks.count(trackName) && id->second != fromTrack && id->second != toTrack && usedTracks.insert(id->second).second)
+						{
+							auto orientation = trackOrientations.find(trackName);
+							trackStates.push_back(StateOfObject(DataModel::ObjectIdentifier(ObjectTypeTrack, id->second),
+								orientation == trackOrientations.end() ? OrientationRight : orientation->second));
+						}
+						continue;
+					}
+					auto items = cellItems.find(position);
+					if (items == cellItems.end())
+					{
+						continue;
+					}
+					for (auto& item : items->second)
+					{
+						if (!used.insert(item.name).second)
+						{
+							continue;
+						}
+						switch (item.type)
+						{
+							case ObjectTypeSwitch:
+							{
+								auto config = switches.find(item.name);
+								if (config == switches.end())
+								{
+									complete = false;
+									break;
+								}
+								switchStates.push_back(StateOfObject(config->second.GetObjectIdentifier(), SwitchState(item, cell.state)));
+								break;
+							}
+
+							case ObjectTypeSignal:
+							{
+								auto config = signals.find(item.name);
+								if (config == signals.end())
+								{
+									complete = false;
+									break;
+								}
+								signalStates.push_back(StateOfObject(config->second.GetObjectIdentifier(), SignalState(item, cell.state)));
+								break;
+							}
+
+							case ObjectTypeAccessory:
+							{
+								auto config = accessories.find(item.name);
+								if (config == accessories.end())
+								{
+									complete = false;
+									break;
+								}
+								accessoryStates.push_back(StateOfObject(config->second.GetObjectIdentifier(),
+									cell.state == 2 ? DataModel::AccessoryStateOn : DataModel::AccessoryStateOff));
+								break;
+							}
+
+							default:
+								break;
+						}
+					}
+				}
+			}
+
+			// switches first, then accessories and tracks, signals at last
+			vector<DataModel::Relation*> relationsAtLock;
+			Priority priority = 1;
+			for (auto states : { &switchStates, &accessoryStates, &trackStates, &signalStates })
+			{
+				for (auto& state : *states)
+				{
+					relationsAtLock.push_back(new DataModel::Relation(&manager,
+						DataModel::ObjectIdentifier(ObjectTypeRoute, RouteNone),
+						state.first,
+						DataModel::Relation::RelationTypeRouteAtLock,
+						priority++,
+						state.second));
+				}
+			}
+			const vector<DataModel::Relation*> noRelations;
+
+			FeedbackID feedbackStop = FeedbackNone;
+			FeedbackID feedbackReduced = FeedbackNone;
+			auto feedback = feedbacks.find("RM " + to_string(route.destinationContact));
+			if (feedback != feedbacks.end())
+			{
+				feedbackStop = feedback->second->GetID();
+			}
+			if (route.reducedContact > 0 && route.reducedContact != route.destinationContact)
+			{
+				feedback = feedbacks.find("RM " + to_string(route.reducedContact));
+				if (feedback != feedbacks.end())
+				{
+					feedbackReduced = feedback->second->GetID();
+				}
+			}
+
+			string saveResult;
+			if (!manager.RouteSave(RouteNone, route.name, DataModel::Route::DefaultDelay, DataModel::Route::PushpullTypeBoth,
+				PropulsionAll, TrainTypeAll, 0, 0, relationsAtLock, noRelations, noRelations,
+				DataModel::LayoutItem::VisibleNo, 0, 0, LayerUndeletable,
+				(automode && feedbackStop != FeedbackNone) ? AutomodeYes : AutomodeNo,
+				fromTrack, fromOrientation, toTrack, toOrientation, DataModel::Route::SpeedTravel,
+				feedbackReduced, 0, FeedbackNone, 0, feedbackStop, 0, FeedbackNone, 0, RouteNone, saveResult))
+			{
+				for (auto relation : relationsAtLock)
+				{
+					delete relation;
+				}
+				result.messages.push_back("Route " + route.name + ": " + saveResult);
+				++result.skipped;
+				continue;
+			}
+			++result.routesCreated;
+			if (!automode)
+			{
+				result.messages.push_back("Route " + route.name + ": start or destination block not found, created without automode");
+			}
+			if (!complete)
+			{
+				result.messages.push_back("Route " + route.name + ": not all switches and signals found");
+			}
+		}
 	}
 
 	void WinDigipetImport::CreateSwitch(const PlanEntry& entry, const string& name, const Address address,
@@ -1037,14 +1732,14 @@ namespace Import
 		++result.switchesCreated;
 	}
 
-	void WinDigipetImport::CreateSignal(const PlanEntry& entry, const string& uniqueName, const DataModel::AccessoryType type, const Options& options, Result& result)
+	string WinDigipetImport::CreateSignal(const PlanEntry& entry, const string& uniqueName, const DataModel::AccessoryType type, const Options& options, Result& result)
 	{
 		const string name = entry.name.empty() ? "Signal " + to_string(entry.address1) : uniqueName;
 		if (manager.SignalConfigByName().count(name))
 		{
 			result.messages.push_back("Signal " + name + " skipped: already exists");
 			++result.skipped;
-			return;
+			return name;
 		}
 		map<DataModel::AccessoryState,DataModel::AddressOffset> offsets;
 		offsets[DataModel::SignalStateStop] = 0;
@@ -1066,19 +1761,20 @@ namespace Import
 		{
 			result.messages.push_back("Signal " + name + ": " + saveResult);
 			++result.skipped;
-			return;
+			return name;
 		}
 		++result.signalsCreated;
+		return name;
 	}
 
-	void WinDigipetImport::CreateAccessory(const PlanEntry& entry, const string& uniqueName, const CellPosition& position, const Options& options, Result& result)
+	string WinDigipetImport::CreateAccessory(const PlanEntry& entry, const string& uniqueName, const CellPosition& position, const Options& options, Result& result)
 	{
 		const string name = entry.name.empty() ? "Accessory " + to_string(entry.address1) : uniqueName;
 		if (manager.AccessoryConfigByName().count(name))
 		{
 			result.messages.push_back("Accessory " + name + " skipped: already exists");
 			++result.skipped;
-			return;
+			return name;
 		}
 		const string lowerName = ToLower(name);
 		const DataModel::AccessoryType type = (Contains(lowerName, "licht") || Contains(lowerName, "beleucht"))
@@ -1091,8 +1787,9 @@ namespace Import
 		{
 			result.messages.push_back("Accessory " + name + ": " + saveResult);
 			++result.skipped;
-			return;
+			return name;
 		}
 		++result.accessoriesCreated;
+		return name;
 	}
 }

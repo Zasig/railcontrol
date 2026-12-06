@@ -30,6 +30,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/AccessoryBase.h"
 #include "DataModel/LayoutItem.h"
 #include "DataModel/LocoFunctions.h"
+#include "DataModel/Relation.h"
 #include "DataModel/Track.h"
 
 class Manager;
@@ -39,7 +40,7 @@ namespace Import
 	class ZipArchive;
 
 	// Imports a Win-Digipet (2021) project from a ZIP archive of the project folder.
-	// Stage 1: locos with functions, switches, signals, accessories and feedbacks.
+	// Locos with functions, switches, signals, accessories, feedbacks, track layout and routes.
 	class WinDigipetImport
 	{
 		public:
@@ -50,6 +51,7 @@ namespace Import
 				bool accessories = true; // switches, signals and accessories
 				bool feedbacks = true;
 				bool tracks = true; // track layout
+				bool routes = true; // routes, need the track layout
 			};
 
 			struct Result
@@ -60,6 +62,7 @@ namespace Import
 				unsigned int accessoriesCreated = 0;
 				unsigned int feedbacksCreated = 0;
 				unsigned int tracksCreated = 0;
+				unsigned int routesCreated = 0;
 				unsigned int skipped = 0;
 				std::vector<std::string> messages;
 			};
@@ -106,6 +109,48 @@ namespace Import
 
 			typedef std::pair<int,int> CellPosition;
 
+			// switch, signal or accessory created for a cell of the plan
+			struct ItemReference
+			{
+				ObjectType type;
+				std::string name;
+				char planType;
+				int drive; // 1 or 2 for the drives of a double slip switch, 0 otherwise
+				bool multiAspect;
+			};
+
+			struct PlannedTrack
+			{
+				std::string name;
+				std::string displayName;
+				int x;
+				int y;
+				DataModel::LayoutItem::LayoutItemSize length;
+				DataModel::LayoutItem::LayoutRotation rotation;
+				DataModel::TrackType type;
+				int contact;
+				std::vector<std::string> signals;
+			};
+
+			struct RouteCell
+			{
+				char type;
+				int contact;
+				int x;
+				int y;
+				int state;
+				bool start;
+			};
+
+			struct RouteData
+			{
+				std::string name;
+				int startContact;
+				int destinationContact;
+				int reducedContact;
+				std::vector<RouteCell> cells;
+			};
+
 			void ImportLocos(const ZipArchive& zip, const Options& options, Result& result);
 			void ImportPlan(const ZipArchive& zip, const Options& options, Result& result);
 			bool ParsePlan(const std::string& data, std::vector<PlanEntry>& entries, Result& result);
@@ -116,10 +161,27 @@ namespace Import
 			unsigned int Connections(const PlanEntry& entry) const;
 			void AddTrackFillCell(const PlanEntry& entry, const unsigned int line);
 			bool IsPlainTrack(const PlanEntry& entry) const;
-			void ImportTracks(const std::vector<PlanEntry>& entries, const Options& options, Result& result);
-			void CreateTrack(const std::string& name, const std::string& displayName, const int x, const int y,
-				const DataModel::LayoutItem::LayoutItemSize length, const DataModel::LayoutItem::LayoutRotation rotation,
-				const DataModel::TrackType type, const int contact, Result& result);
+			void PlanTracks(const std::vector<PlanEntry>& entries);
+			void AssignSignalsToTracks();
+			void ImportTracks(Result& result);
+			void CreateTrack(const PlannedTrack& track, Result& result);
+			void LoadRoutes(const ZipArchive& zip, Result& result);
+			void ImportRoutes(Result& result);
+			const PlannedTrack* RouteBlock(const int contact, const std::set<CellPosition>& routeCells) const;
+			// distances from the track to the cells of the plan, the cells of the blocked track are not entered
+			std::map<CellPosition,int> RouteDistances(const PlannedTrack& track, const std::set<CellPosition>& routeCells,
+				const PlannedTrack* blocked = nullptr) const;
+			unsigned int SearchSides(const CellPosition& position) const;
+			static int MinimalDistance(const PlannedTrack& track, const std::map<CellPosition,int>& distances);
+			static bool TrackSide(const PlannedTrack& track, const std::map<CellPosition,int>& distances, bool& after);
+			// finds start and destination block, the tracks behind them (recorded by Win-Digipet up to the far signal)
+			// and the direction of travel on the other tracks
+			bool FindBlocks(const RouteData& route, TrackID& fromTrack, Orientation& fromOrientation,
+				TrackID& toTrack, Orientation& toOrientation, std::set<std::string>& behindTracks,
+				std::map<std::string,Orientation>& trackOrientations) const;
+			static DataModel::Relation::Data SwitchState(const ItemReference& item, const int state);
+			static DataModel::Relation::Data SignalState(const ItemReference& item, const int state);
+
 
 			// connections of a straight line through a non track cell (both opposite neighbours connect to it), SideNone otherwise
 			unsigned int LineThrough(const PlanEntry& entry) const;
@@ -136,8 +198,8 @@ namespace Import
 
 			void CreateSwitch(const PlanEntry& entry, const std::string& name, const Address address,
 				const bool threeWay, const Options& options, Result& result);
-			void CreateSignal(const PlanEntry& entry, const std::string& uniqueName, const DataModel::AccessoryType type, const Options& options, Result& result);
-			void CreateAccessory(const PlanEntry& entry, const std::string& uniqueName, const CellPosition& position, const Options& options, Result& result);
+			std::string CreateSignal(const PlanEntry& entry, const std::string& uniqueName, const DataModel::AccessoryType type, const Options& options, Result& result);
+			std::string CreateAccessory(const PlanEntry& entry, const std::string& uniqueName, const CellPosition& position, const Options& options, Result& result);
 
 			Protocol ChooseLocoProtocol(const ControlID controlId, const bool dcc) const;
 			Protocol ChooseAccessoryProtocol(const ControlID controlId) const;
@@ -148,5 +210,9 @@ namespace Import
 			std::map<CellPosition,unsigned int> connections;
 			std::set<CellPosition> trackFillCells; // cells of signals and accessories that are drawn as track
 			std::set<CellPosition> movedCells; // cells used by moved accessories
+			std::map<CellPosition,std::vector<ItemReference>> cellItems;
+			std::vector<PlannedTrack> plannedTracks;
+			std::map<CellPosition,size_t> trackCells; // cell -> index in plannedTracks
+			std::vector<RouteData> routes;
 	};
 }
