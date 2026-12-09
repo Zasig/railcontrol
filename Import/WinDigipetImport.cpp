@@ -764,6 +764,7 @@ namespace Import
 		if (options.routes)
 		{
 			LoadRoutes(zip, result);
+			LoadProfiles(zip, result);
 		}
 		PlanTracks(entries);
 		AssignSignalsToTracks();
@@ -785,6 +786,7 @@ namespace Import
 		plannedTracks.clear();
 		trackCells.clear();
 		routes.clear();
+		routeProfiles.clear();
 		feedbackTracks.clear();
 		}
 
@@ -1832,6 +1834,8 @@ namespace Import
 				list.push_back(route);
 				continue;
 			}
+			first.part = true;
+			second.part = true;
 			first.name = route.name + " [1/2]";
 			second.name = route.name + " [2/2]";
 			result.checks.push_back("Route " + route.name + ": the train changes its direction at contact RM " + to_string(route.reducedContact)
@@ -1840,6 +1844,62 @@ namespace Import
 			list.push_back(second);
 		}
 		return list;
+	}
+
+	void WinDigipetImport::LoadProfiles(const ZipArchive& zip, Result& result)
+	{
+		routeProfiles.clear();
+		if (!zip.Find("WDPROFILE.MDB"))
+		{
+			return;
+		}
+		string data;
+		string error;
+		JetDatabase database;
+		JetTable table;
+		if (!zip.Extract("WDPROFILE.MDB", data, error) || !database.Open(data, error) || !database.ReadTable("Profile_DB", table, error))
+		{
+			result.messages.push_back("WDPROFILE.MDB: " + error);
+			return;
+		}
+		for (size_t row = 0; row < table.rows.size(); ++row)
+		{
+			const string name = Trim(table.Get(row, "Profil_Text"));
+			const int routeId = table.GetInt(row, "P_FS_ID");
+			const string events = Trim(table.Get(row, "Profil_Events"));
+			if (routeId <= 0 || events.empty())
+			{
+				continue;
+			}
+			// P_Lok_ID: 0 basic profile for all locos, -1 loco type pattern (P_Lok_Text), else the loco
+			if (table.GetInt(row, "P_Lok_ID") != 0)
+			{
+				result.messages.push_back("Driving profile " + name + " not imported: RailControl has no loco specific routes");
+				continue;
+			}
+			// Profil_Events: events separated by '@', fields by '|': "contact>time" ("0061>01.5", "d" for a distance), action, ...
+			vector<ProfileEvent> profile;
+			for (auto& eventText : Split(events, '@'))
+			{
+				const vector<string> fields = Split(eventText, '|');
+				const size_t separator = fields.empty() ? string::npos : fields[0].find('>');
+				if (fields.size() < 2 || separator == string::npos)
+				{
+					continue;
+				}
+				ProfileEvent event;
+				event.contact = ToInt(fields[0].substr(0, separator));
+				const string time = fields[0].substr(separator + 1);
+				event.distance = !time.empty() && time.back() == 'd';
+				event.delay = static_cast<Delay>(std::min(std::max(std::atof(time.c_str()) * 10 + 0.5, 0.0), 65535.0));
+				event.action = Trim(fields[1]);
+				profile.push_back(event);
+			}
+			if (!profile.empty())
+			{
+				routeProfiles[routeId] = profile;
+			}
+		}
 	}
 
 	void WinDigipetImport::ImportRoutes(Result& result)
@@ -2032,13 +2092,86 @@ namespace Import
 				}
 			}
 
+			DataModel::Route::Speed speed = DataModel::Route::SpeedTravel;
+			FeedbackID feedbackCreep = FeedbackNone;
+			Delay reducedDelay = 0;
+			Delay creepDelay = 0;
+			Delay stopDelay = 0;
+			auto profile = routeProfiles.find(route.id);
+			if (profile != routeProfiles.end() && route.part)
+			{
+				result.checks.push_back("Route " + route.name + ": the driving profile of the Win-Digipet route is not imported for the split route");
+			}
+			else if (profile != routeProfiles.end())
+			{
+				// speeds of the profile: >= 60 travel, >= 25 reduced, else creeping; the speed at the start contact is the
+				// speed of the route, later speed levels below it set the feedbacks to reduce and to creep
+				int lastLevel = DataModel::Route::SpeedTravel;
+				bool reducedSet = false;
+				bool creepSet = false;
+				bool stopSet = false;
+				string notImported;
+				for (auto& event : profile->second)
+				{
+					const string feedbackName = "RM " + to_string(event.contact);
+					auto eventFeedback = feedbacks.find(feedbackName);
+					const FeedbackID eventFeedbackId = eventFeedback == feedbacks.end() ? FeedbackNone : eventFeedback->second->GetID();
+					const Delay eventDelay = event.distance ? 0 : event.delay;
+					if (event.action == "STOP")
+					{
+						if (!stopSet && eventFeedbackId != FeedbackNone)
+						{
+							feedbackStop = eventFeedbackId;
+							stopDelay = eventDelay;
+							stopSet = true;
+						}
+						continue;
+					}
+					if (event.action.size() == 4 && event.action[0] == 'V' && std::isdigit(static_cast<unsigned char>(event.action[1])))
+					{
+						const int eventSpeed = ToInt(event.action.substr(1));
+						if (eventSpeed == 0)
+						{
+							// stopping within the route, a following event starts again
+							notImported += (notImported.empty() ? "" : ", ") + feedbackName + " " + event.action;
+							continue;
+						}
+						const int level = eventSpeed >= 60 ? DataModel::Route::SpeedTravel
+							: (eventSpeed >= 25 ? DataModel::Route::SpeedReduced : DataModel::Route::SpeedCreeping);
+						if (event.contact == route.startContact && !reducedSet && !creepSet)
+						{
+							speed = static_cast<DataModel::Route::Speed>(level);
+						}
+						else if (level == DataModel::Route::SpeedReduced && lastLevel > level && !reducedSet && !creepSet && eventFeedbackId != FeedbackNone)
+						{
+							feedbackReduced = eventFeedbackId;
+							reducedDelay = eventDelay;
+							reducedSet = true;
+						}
+						else if (level == DataModel::Route::SpeedCreeping && lastLevel > level && !creepSet && eventFeedbackId != FeedbackNone)
+						{
+							feedbackCreep = eventFeedbackId;
+							creepDelay = eventDelay;
+							creepSet = true;
+						}
+						lastLevel = level;
+						continue;
+					}
+					notImported += (notImported.empty() ? "" : ", ") + feedbackName + " " + (event.action == "<< >>" ? "change direction" : event.action);
+				}
+				if (!notImported.empty())
+				{
+					result.checks.push_back("Route " + route.name + ": events of the driving profile not imported: " + notImported);
+				}
+			}
+
 			string saveResult;
 			if (!manager.RouteSave(RouteNone, route.name, DataModel::Route::DefaultDelay, DataModel::Route::PushpullTypeBoth,
 				PropulsionAll, TrainTypeAll, 0, 0, relationsAtLock, noRelations, noRelations,
 				DataModel::LayoutItem::VisibleNo, 0, 0, LayerUndeletable,
 				(automode && feedbackStop != FeedbackNone) ? AutomodeYes : AutomodeNo,
-				fromTrack, fromOrientation, toTrack, toOrientation, DataModel::Route::SpeedTravel,
-				feedbackReduced, 0, FeedbackNone, 0, feedbackStop, 0, FeedbackNone, 0, RouteNone, saveResult))
+				fromTrack, fromOrientation, toTrack, toOrientation, speed,
+				feedbackReduced, reducedDelay, feedbackCreep, creepDelay, feedbackStop, stopDelay, FeedbackNone, 0, RouteNone, saveResult))
 			{
 				for (auto relation : relationsAtLock)
 				{

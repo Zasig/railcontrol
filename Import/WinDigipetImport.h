@@ -161,6 +161,7 @@ namespace Import
 			struct RouteData
 			{
 				int id; // Win-Digipet route ID
+				bool part = false; // part of a route split at its direction change
 				std::string name;
 				int startContact;
 				int destinationContact;
@@ -188,6 +189,8 @@ namespace Import
 			void CreateTrack(const PlannedTrack& track, Result& result);
 			void LoadRoutes(const ZipArchive& zip, Result& result);
 			void ImportRoutes(Result& result);
+			// Win-Digipet driving profiles (Fahrprofile), only the basic profile of a route is used
+			void LoadProfiles(const ZipArchive& zip, Result& result);
 			// Win-Digipet Zugfahrten (route sequences) as journeys, needs the imported routes
 			void ImportJourneys(const ZipArchive& zip, Result& result);
 			// Win-Digipet Makros as macros
@@ -253,6 +256,14 @@ namespace Import
 			std::map<int,std::string> feedbackTracks; // contact drawn on several tracks -> the track linked to its feedback
 			// Win-Digipet route ID -> names and destination contacts of the RailControl routes (a split route has two)
 			std::map<int,std::vector<std::pair<std::string,int>>> importedRoutes;
+			struct ProfileEvent
+			{
+				int contact;
+				Delay delay; // 0.1 s after the contact
+				bool distance; // the delay is given as distance, not imported
+				std::string action; // Vnnn (speed), STOP, OHNE_V (no speed change), << >> (change direction), SWITCH
+			};
+			std::map<int,std::vector<ProfileEvent>> routeProfiles; // Win-Digipet route ID -> events of the basic profile
 			std::map<int,std::string> locoNamesById; // Win-Digipet loco ID -> RailControl loco name
 			std::map<int,std::string> locoNamesByAddress; // digital address -> RailControl loco name
 	};
