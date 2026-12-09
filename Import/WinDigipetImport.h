@@ -195,6 +195,9 @@ namespace Import
 			bool FindBlocks(const RouteData& route, TrackID& fromTrack, Orientation& fromOrientation,
 				TrackID& toTrack, Orientation& toOrientation, std::set<std::string>& behindTracks,
 				std::map<std::string,Orientation>& trackOrientations, bool& reverses) const;
+			// the cells of the route between two of its contacts
+			bool RoutePart(const RouteData& route, const int startContact, const int destinationContact, RouteData& part) const;
+			std::vector<RouteData> SplitReversingRoutes(Result& result) const;
 			static DataModel::Relation::Data SwitchState(const ItemReference& item, const int state);
 			static DataModel::Relation::Data SignalState(const ItemReference& item, const int state);
 

@@ -329,6 +329,7 @@ namespace Import
 		}
 		set<string> usedNames;
 		string unknownPropulsion;
+		string wagons;
 		const unsigned int locosBefore = result.locosCreated;
 		for (size_t row = 0; row < table.rows.size(); ++row)
 		{
@@ -342,7 +343,7 @@ namespace Import
 			}
 			if (address <= 0 || address > 0xFFFF)
 			{
-				result.messages.push_back("Loco " + name + " skipped: no digital address (wagon without decoder)");
+				wagons += (wagons.empty() ? "" : ", ") + name;
 				++result.skipped;
 				continue;
 			}
@@ -402,6 +403,10 @@ namespace Import
 		if (!unknownPropulsion.empty())
 		{
 			result.checks.push_back("Locos with unknown propulsion: " + unknownPropulsion);
+		}
+		if (!wagons.empty())
+		{
+			result.messages.push_back("Wagons without decoder (no digital address) skipped: " + wagons);
 		}
 	}
 
@@ -633,8 +638,10 @@ namespace Import
 						break;
 
 					case 'S': // switchable item: signal or accessory
+					case 'P': // sound
+					case 'U': // monitoring (e.g. automode active)
 					{
-						if (IsSignal(entry))
+						if (entry.type == 'S' && IsSignal(entry))
 						{
 							items.push_back({ ObjectTypeSignal, CreateSignal(entry, name, DataModel::SignalTypeSimpleRight, options, result), entry.type, 0, false });
 						}
@@ -1729,6 +1736,84 @@ namespace Import
 		return true;
 	}
 
+	bool WinDigipetImport::RoutePart(const RouteData& route, const int startContact, const int destinationContact, RouteData& part) const
+	{
+		const set<CellPosition> routeCells = RouteCells(route);
+		const PlannedTrack* from = RouteBlock(startContact, routeCells);
+		const PlannedTrack* to = RouteBlock(destinationContact, routeCells);
+		if (!from || !to || from == to)
+		{
+			return false;
+		}
+		const map<CellPosition,int> fromDistances = RouteDistances(*from, routeCells);
+		const map<CellPosition,int> toDistances = RouteDistances(*to, routeCells);
+		const int total = MinimalDistance(*to, fromDistances);
+		part = route;
+		part.startContact = startContact;
+		part.destinationContact = destinationContact;
+		part.reducedContact = 0;
+		part.cells.clear();
+		// keep the cells on the way from the start to the destination block: the distance from the start plus the distance
+		// to the destination is not longer than the whole way (the cell itself is counted twice)
+		for (auto& cell : route.cells)
+		{
+			const CellPosition position(cell.x, cell.y);
+			auto track = trackCells.find(position);
+			if (track != trackCells.end() && (&plannedTracks[track->second] == from || &plannedTracks[track->second] == to))
+			{
+				part.cells.push_back(cell);
+				continue;
+			}
+			auto fromDistance = fromDistances.find(position);
+			auto toDistance = toDistances.find(position);
+			if (fromDistance == fromDistances.end() || toDistance == toDistances.end())
+			{
+				continue;
+			}
+			const int cost = routeCells.count(position) ? 1 : 10;
+			if (fromDistance->second + toDistance->second - cost <= total)
+			{
+				part.cells.push_back(cell);
+			}
+		}
+		return true;
+	}
+
+	vector<WinDigipetImport::RouteData> WinDigipetImport::SplitReversingRoutes(Result& result) const
+	{
+		// RailControl can not change the direction within a route: a route that reverses at its reduced speed contact
+		// becomes a route to the block of that contact and a route from there to the destination
+		vector<RouteData> list;
+		for (auto& route : routes)
+		{
+			TrackID fromTrack = TrackNone;
+			TrackID toTrack = TrackNone;
+			Orientation fromOrientation = OrientationRight;
+			Orientation toOrientation = OrientationRight;
+			set<string> behindTracks;
+			map<string,Orientation> trackOrientations;
+			bool reverses = false;
+			RouteData first;
+			RouteData second;
+			if (route.cells.empty()
+				|| FindBlocks(route, fromTrack, fromOrientation, toTrack, toOrientation, behindTracks, trackOrientations, reverses)
+				|| !reverses
+				|| !RoutePart(route, route.startContact, route.reducedContact, first)
+				|| !RoutePart(route, route.reducedContact, route.destinationContact, second))
+			{
+				list.push_back(route);
+				continue;
+			}
+			first.name = route.name + " [1/2]";
+			second.name = route.name + " [2/2]";
+			result.checks.push_back("Route " + route.name + ": the train changes its direction at contact RM " + to_string(route.reducedContact)
+				+ ", split into the routes " + first.name + " and " + second.name);
+			list.push_back(first);
+			list.push_back(second);
+		}
+		return list;
+	}
+
 	void WinDigipetImport::ImportRoutes(Result& result)
 	{
 		const map<string,TrackID> tracks = manager.TrackListIdByName();
@@ -1737,7 +1822,7 @@ namespace Import
 		const map<string,DataModel::AccessoryConfig> accessories = manager.AccessoryConfigByName();
 		const map<string,DataModel::Feedback*> feedbacks = manager.FeedbackListByName();
 		const map<string,DataModel::Route*> existingRoutes = manager.RouteListByName();
-		for (auto& route : routes)
+		for (auto& route : SplitReversingRoutes(result))
 		{
 			if (existingRoutes.count(route.name))
 			{
@@ -1918,6 +2003,10 @@ namespace Import
 			{
 				result.checks.push_back("Route " + route.name + ": the train changes its direction within the route at contact RM "
 					+ to_string(route.reducedContact) + ", RailControl can not do this. Created without automode, split it into two routes");
+			}
+			else if (!automode && route.startContact == route.destinationContact)
+			{
+				result.checks.push_back("Route " + route.name + ": start and destination are the same block (move within the block), created without automode");
 			}
 			else if (!automode)
 			{
