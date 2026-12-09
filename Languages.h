@@ -82,8 +82,6 @@ class Languages
 			TextAtUnlock,
 			TextAutomaticallyAddUnknownFeedbacks,
 			TextAutomode,
-			TextApiServerStarted,
-			TextApiServerStopped,
 			TextBacktraceLine,
 			TextBaseAddress,
 			TextBasic,

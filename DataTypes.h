@@ -115,8 +115,7 @@ enum ControlType : uint8_t
 	ControlTypeInternal,
 	ControlTypeWebServer,
 	ControlTypeZ21Server,
-	ControlTypeCS2Server,
-	ControlTypeApiServer
+	ControlTypeCS2Server
 };
 
 enum ControlIDs : ControlID
@@ -125,7 +124,6 @@ enum ControlIDs : ControlID
 	ControlIdWebServer,
 	ControlIdZ21Server,
 	ControlIdCS2Server,
-	ControlIdApiServer,
 	ControlIdFirstHardware = 10
 };
 
