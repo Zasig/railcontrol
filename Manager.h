@@ -160,12 +160,6 @@ class Manager
 			const Address address,
 			const Speed speed);
 
-		// LocoSpeed without controlID - finds loco by protocol and address only (used by CS2 master)
-		void LocoSpeed(const ControlType controlType,
-			const Protocol protocol,
-			const Address address,
-			const Speed speed);
-
 		bool LocoBaseSpeed(const ControlType controlType,
 			const DataModel::ObjectIdentifier& locoBaseIdentifier,
 			const Speed speed);
@@ -178,25 +172,12 @@ class Manager
 			const Address address,
 			const Orientation orientation);
 
-		// LocoOrientation without controlID - finds loco by protocol and address only (used by CS2 master)
-		void LocoOrientation(const ControlType controlType,
-			const Protocol protocol,
-			const Address address,
-			const Orientation orientation);
-
 		bool LocoBaseOrientation(const ControlType controlType,
 			const DataModel::ObjectIdentifier& locoBaseIdentifier,
 			const Orientation orientation);
 
 		void LocoFunctionState(const ControlType controlType,
 			const ControlID controlID,
-			const Protocol protocol,
-			const Address address,
-			const DataModel::LocoFunctionNr function,
-			const DataModel::LocoFunctionState state);
-
-		// LocoFunctionState without controlID - finds loco by protocol and address only (used by CS2 master)
-		void LocoFunctionState(const ControlType controlType,
 			const Protocol protocol,
 			const Address address,
 			const DataModel::LocoFunctionNr function,
@@ -295,18 +276,9 @@ class Manager
 			const Address address,
 			const DataModel::AccessoryState state);
 
-
-		// AccessoryBaseState without controlID - finds accessory/switch/signal by protocol and address only
-		void AccessoryBaseState(const ControlType controlType,
-			const Protocol protocol,
-			const Address address,
-			const DataModel::AccessoryState state,
-			const bool skipInversion = false);
-
 		void AccessoryBaseState(const ControlType controlType,
 			const DataModel::ObjectIdentifier& identifier,
 			const DataModel::AccessoryState state);
-
 
 		// accessory
 		bool AccessoryState(const ControlType controlType, const AccessoryID accessoryID, const DataModel::AccessoryState state, const bool force = false);
@@ -724,6 +696,7 @@ class Manager
 			const bool automode);
 
 		std::string GetCs2Lokomotive() const;
+		static std::string GetCs2Magnetartikel(const DataModel::AccessoryBase* base);
 		std::string GetCs2Magnetartikel() const;
 		std::string GetCs2GBS() const;
 		std::string GetCs2GBS(const signed char gbs) const;
@@ -827,10 +800,6 @@ class Manager
 		const std::string& GetLocoName(const LocoID locoID) const;
 
 		DataModel::Loco* GetLocoInternal(const LocoID locoID) const;
-
-		// finds loco by protocol and address only (without controlID), locoMutex must be locked by caller
-		DataModel::Loco* GetLocoInternal(const Protocol protocol,
-			const Address address) const;
 
 		DataModel::Loco* GetLocoInternal(const ControlID controlID,
 			const Protocol protocol,
