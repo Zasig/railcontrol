@@ -25,7 +25,9 @@ import time
 import urllib.parse
 import urllib.request
 
-OBJ_LOCO, OBJ_TRACK, OBJ_FEEDBACK, OBJ_ROUTE = 1, 2, 3, 6
+OBJ_LOCO, OBJ_TRACK, OBJ_FEEDBACK, OBJ_ROUTE, OBJ_MULTIPLE_UNIT = 1, 2, 3, 6, 13
+MULTIPLE_UNIT_PREFIX = 0x8000  # loco ID of a multiple unit in the web interface
+REL_MULTIPLE_UNIT_LOCO = OBJ_MULTIPLE_UNIT << 3
 REL_TRACK_FEEDBACK = (OBJ_TRACK << 3) + 1
 REL_ROUTE_AT_LOCK = OBJ_ROUTE << 3
 
@@ -48,18 +50,23 @@ class Layout:
         for otype, oid, name, obj in con.execute('SELECT objecttype, objectid, name, object FROM objects'):
             target = {OBJ_LOCO: self.locos, OBJ_TRACK: self.tracks,
                       OBJ_FEEDBACK: self.feedbacks, OBJ_ROUTE: self.routes}.get(otype)
+            if otype == OBJ_MULTIPLE_UNIT:
+                target, oid = self.locos, oid | MULTIPLE_UNIT_PREFIX
             if target is not None:
                 d = parse(obj)
                 d['name'] = name
                 target[oid] = d
         self.track_fb = collections.defaultdict(list)
         self.route_tracks = collections.defaultdict(list)
+        self.multiple_unit_locos = set()
         rows = con.execute('SELECT type, objectid1, objecttype2, objectid2, priority FROM relations ORDER BY priority')
         for rtype, id1, otype2, id2, _ in rows:
             if rtype == REL_TRACK_FEEDBACK and otype2 == OBJ_FEEDBACK:
                 self.track_fb[id1].append(id2)
             elif rtype == REL_ROUTE_AT_LOCK and otype2 == OBJ_TRACK:
                 self.route_tracks[id1].append(id2)
+            elif rtype == REL_MULTIPLE_UNIT_LOCO and otype2 == OBJ_LOCO:
+                self.multiple_unit_locos.add(id2)
         con.close()
         self.route_by_name = {r['name']: rid for rid, r in self.routes.items()}
         self.track_by_name = {t['name']: tid for tid, t in self.tracks.items()}
@@ -97,8 +104,10 @@ class Sim:
     def place(self, nr_locos, seed, first_tracks=()):
         lay = self.layout
         rnd = random.Random(seed)
-        locos = sorted(lay.locos)
+        # multiple units first, their locos are not placed on their own
+        locos = sorted(l for l in lay.locos if l not in lay.multiple_unit_locos and l < MULTIPLE_UNIT_PREFIX)
         rnd.shuffle(locos)
+        locos = sorted(l for l in lay.locos if l >= MULTIPLE_UNIT_PREFIX) + locos
         placed = []
         tracks = [lay.track_by_name[name] for name in first_tracks]
         tracks += [t for t in lay.blocks() if t not in tracks]
