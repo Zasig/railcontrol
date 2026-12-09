@@ -57,6 +57,7 @@ namespace Import
 			struct Result
 			{
 				unsigned int locosCreated = 0;
+				unsigned int multipleUnitsCreated = 0;
 				unsigned int switchesCreated = 0;
 				unsigned int signalsCreated = 0;
 				unsigned int accessoriesCreated = 0;
@@ -168,6 +169,8 @@ namespace Import
 			};
 
 			void ImportLocos(const ZipArchive& zip, const Options& options, Result& result);
+			// Win-Digipet Traktionen with at least two locos as multiple units, needs the imported locos
+			void ImportTractions(const ZipArchive& zip, Result& result);
 			void ImportPlan(const ZipArchive& zip, const Options& options, Result& result);
 			bool ParsePlan(const std::string& data, std::vector<PlanEntry>& entries, Result& result);
 
