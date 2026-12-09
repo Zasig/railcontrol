@@ -27,12 +27,6 @@ along with RailControl; see the file LICENCE. If not see
 #include "Network/TcpConnection.h"
 #include "Utils/Utils.h"
 
-// Forward declarations
-namespace DataModel
-{
-	class AccessoryBase;
-}
-
 namespace Server { namespace CS2
 {
 	class CS2Server;
@@ -72,17 +66,6 @@ namespace Server { namespace CS2
 			{
 				return terminated;
 			}
-
-			// Methods to send status updates to connected clients
-			void SendPowerOn();
-			void SendPowerOff();
-			void SendLocoSpeed(const Protocol protocol, const Address address, const Speed speed);
-			void SendLocoOrientation(const Protocol protocol, const Address address, const Orientation orientation);
-			void SendLocoFunctionState(const Protocol protocol,
-				const Address address,
-				const DataModel::LocoFunctionNr function,
-				const DataModel::LocoFunctionState state);
-			void SendAccessoryInfo(const DataModel::AccessoryBase* accessory);
 
 		protected:
 			void Receiver() override;

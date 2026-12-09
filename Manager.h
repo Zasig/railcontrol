@@ -725,7 +725,6 @@ class Manager
 
 		std::string GetCs2Lokomotive() const;
 		std::string GetCs2Magnetartikel() const;
-		std::string GetCs2Fahrstrassen() const;
 		std::string GetCs2GBS() const;
 		std::string GetCs2GBS(const signed char gbs) const;
 
