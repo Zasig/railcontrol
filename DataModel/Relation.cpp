@@ -96,6 +96,10 @@ namespace DataModel
 				manager->TrackSetLocoOrientation(ObjectID2(), static_cast<Orientation>(data));
 				return true;
 
+			case ObjectTypeTurntable:
+				// waits until the turntable has turned
+				return manager->TurntableState(ControlTypeInternal, ObjectID2(), static_cast<AccessoryState>(data), true, true);
+
 			case ObjectTypeRoute:
 				return manager->RouteExecute(logger, locoBaseIdentifier, ObjectID2());
 
@@ -158,6 +162,9 @@ namespace DataModel
 
 			case ObjectTypeCounter:
 				return manager->GetCounter(ObjectID2());
+
+			case ObjectTypeTurntable:
+				return manager->GetTurntable(ObjectID2());
 
 			default:
 				return nullptr;
@@ -324,6 +331,21 @@ namespace DataModel
 				}
 				const bool state = signal->CheckState(static_cast<AccessoryState>(data));
 				if (state)
+				{
+					return true;
+				}
+				break;
+			}
+
+			case ObjectTypeTurntable:
+			{
+				Turntable* turntable = manager->GetTurntable(ObjectID2());
+				if (!turntable)
+				{
+					logger->Debug(Languages::TextRelationTargetNotFound);
+					return false;
+				}
+				if (turntable->CheckState(static_cast<AccessoryState>(data)))
 				{
 					return true;
 				}

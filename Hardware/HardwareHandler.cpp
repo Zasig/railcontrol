@@ -21,6 +21,7 @@ along with RailControl; see the file LICENCE. If not see
 #include <thread>
 
 #include "DataModel/LocoFunctions.h"
+#include "DataModel/Turntable.h"
 #include "DataTypes.h"
 #include "Logger/Logger.h"
 #include "Hardware/CS1.h"
@@ -535,6 +536,24 @@ namespace Hardware
 		}
 		const DataModel::AccessoryState state = signal->GetMappedAccessoryState();
 		AccessoryBaseState(signal->GetProtocol(), address, state, signal->GetAccessoryPulseDuration());
+	}
+
+	void HardwareHandler::TurntableState(const ControlType controlType, const DataModel::Turntable* const turntable)
+	{
+		if (controlType == ControlTypeHardware
+			|| !instance
+			|| !turntable
+			|| turntable->GetControlID() != this->GetControlID())
+		{
+			return;
+		}
+		const DataModel::AccessoryState position = turntable->GetAccessoryState();
+		const Address address = turntable->GetPositionAddress(position);
+		if (address == AddressNone)
+		{
+			return;
+		}
+		AccessoryBaseState(turntable->GetProtocol(), address, turntable->GetPositionPort(position), turntable->GetAccessoryPulseDuration());
 	}
 
 	bool HardwareHandler::ProgramCheckValues(const ProgramMode mode, const CvNumber cv, const CvValue value)

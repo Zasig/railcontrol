@@ -53,6 +53,8 @@ STRING(TIMESTAMP COMPILE_TIMESTAMP "%s" UTC)
 add_executable(${PROJECT_NAME}
 Manager.cpp
 Manager.h
+Server/Web/HtmlTagTurntable.cpp
+Server/Web/HtmlTagTurntable.h
 Server/Web/WebClient.cpp
 Server/Web/WebClient.h
 ArgumentHandler.cpp
@@ -107,6 +109,8 @@ DataModel/Text.cpp
 DataModel/Text.h
 DataModel/Track.cpp
 DataModel/Track.h
+DataModel/Turntable.cpp
+DataModel/Turntable.h
 DataTypes.h
 Fallthrough.h
 Hardware/AccessoryCache.cpp
@@ -301,6 +305,8 @@ Server/Web/WebClientText.cpp
 Server/Web/WebClientText.h
 Server/Web/WebClientTrack.cpp
 Server/Web/WebClientTrack.h
+Server/Web/WebClientTurntable.cpp
+Server/Web/WebClientTurntable.h
 Server/Web/WebServer.cpp
 Server/Web/WebServer.h
 Server/Z21/Z21Client.cpp

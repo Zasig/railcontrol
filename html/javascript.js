@@ -235,6 +235,10 @@ function parseObjectIdentifier(identifier)
 			type = "counter";
 			break;
 
+		case "tt":
+			type = "turntable";
+			break;
+
 		default:
 			type = "object";
 			break;
@@ -1836,6 +1840,22 @@ function updateCounter(argumentMap)
 	requestUpdateLayoutItem(elementName, url);
 }
 
+function updateTurntable(argumentMap)
+{
+	var layer = argumentMap.get('layer');
+	var layerSelected = document.getElementById('s_layer').value;
+	if (layer != layerSelected)
+	{
+		return;
+	}
+
+	var turntableID = argumentMap.get('turntable');
+	elementName = 'tt_' + turntableID;
+	var url = '/?cmd=turntableget';
+	url += '&turntable=' + turntableID;
+	requestUpdateLayoutItem(elementName, url);
+}
+
 function updateFeedback(argumentMap)
 {
 	var layer = argumentMap.get('layer');
@@ -2005,6 +2025,17 @@ function dataUpdate(event)
 	else if (command == 'counterstate')
 	{
 		updateCounterState(argumentMap);
+	}
+	else if (command == 'turntablesettings')
+	{
+		updateTurntable(argumentMap);
+	}
+	else if (command == 'turntabledelete')
+	{
+		elementName = 'tt_' + argumentMap.get('turntable');
+		deleteElement(elementName);
+		deleteElement(elementName + '_context');
+		deleteElement(elementName + '_onclick');
 	}
 	else if (command == 'trackstate')
 	{

@@ -63,6 +63,7 @@ namespace Import
 				unsigned int feedbacksCreated = 0;
 				unsigned int tracksCreated = 0;
 				unsigned int routesCreated = 0;
+				unsigned int turntablesCreated = 0;
 				unsigned int skipped = 0;
 				std::vector<std::string> messages; // items not imported and errors
 				std::vector<std::string> checks; // assumptions of the import that should be checked by the user
@@ -127,7 +128,7 @@ namespace Import
 				ObjectType type;
 				std::string name;
 				char planType;
-				int drive; // 1 or 2 for the drives of a double slip switch, 0 otherwise
+				int drive; // 1 or 2 for the drives of a double slip switch, the position of a turntable, 0 otherwise
 				bool multiAspect;
 			};
 
@@ -218,6 +219,9 @@ namespace Import
 			void CreateSwitch(const PlanEntry& entry, const std::string& name, const Address address,
 				const bool threeWay, const Options& options, Result& result);
 			std::string CreateSignal(const PlanEntry& entry, const std::string& uniqueName, const DataModel::AccessoryType type, const Options& options, Result& result);
+			// Win-Digipet draws each track connection of a turntable as item X named "<turntable> <number>-<connection>"
+			static bool TurntableName(const std::string& itemName, std::string& turntableName);
+			void CreateTurntables(const std::vector<PlanEntry>& entries, const Options& options, Result& result);
 			std::string CreateAccessory(const PlanEntry& entry, const std::string& uniqueName, const CellPosition& position, const Options& options, Result& result);
 
 			Protocol ChooseLocoProtocol(const ControlID controlId, const bool dcc) const;

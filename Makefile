@@ -80,12 +80,12 @@ amalgamation: amalgamation.o Version.cpp
 Version.o: Version.cpp Version.h
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
-%.o: %.cpp *.h DataModel/*.h Hardware/*.h Hardware/Protocols/*.h Logger/*.h Network/*.h Storage/*.h Utils/*.h Server/Web/*.h Server/CS2/*.h Server/Z21/*.h
+%.o: %.cpp *.h DataModel/*.h Hardware/*.h Import/*.h Hardware/Protocols/*.h Logger/*.h Network/*.h Storage/*.h Utils/*.h Server/Web/*.h Server/CS2/*.h Server/Z21/*.h
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 .PHONY: clean
 clean:
-	rm -f *.o DataModel/*.o Hardware/*.o Hardware/Protocols/*.o Logger/*.o Network/*.o Storage/*.o Utils/*.o Server/Web/*.o Server/CS2/*.o Server/Z21/*.o
+	rm -f *.o DataModel/*.o Hardware/*.o Import/*.o Hardware/Protocols/*.o Logger/*.o Network/*.o Storage/*.o Utils/*.o Server/Web/*.o Server/CS2/*.o Server/Z21/*.o
 	rm -f railcontrol
 	rm -f Documentation/de/index.html Documentation/en/index.html Documentation/es/index.html
 	rm -rf doc

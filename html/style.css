@@ -1032,3 +1032,31 @@ img {
 	width: 235px;
 	height: 100px;
 }
+
+.turntable_pit {
+	fill: none;
+	stroke: white;
+	stroke-width: 2;
+}
+
+.turntable_connection {
+	stroke: white;
+	stroke-width: 2;
+}
+
+.turntable_bridge {
+	fill: white;
+}
+
+.turntable_head {
+	fill: red;
+}
+
+.turntable_text {
+	fill: white;
+	font-size: 12px;
+}
+
+.turntable_current {
+	font-weight: bold;
+}
