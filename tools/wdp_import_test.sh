@@ -29,11 +29,14 @@ mkdir -p "$DIR"
 printf "dbfilename = railcontrol.sqlite\nwebserverport = %s\n" "$PORT" > "$DIR/railcontrol.conf"
 stop
 rm -f "$DIR"/railcontrol.sqlite* "$DIR"/railcontrol.log*
-# first start creates the database, then add the virtual control and English log texts
+# first start creates the database, then add the virtual control, English log texts
+# and route selection "longest unused" so that automode uses all routes
 start
 stop
 sqlite3 "$DIR/railcontrol.sqlite" "INSERT INTO hardware VALUES (10, 1, 'Virtuell', '', '', '', '', '');
-	DELETE FROM settings WHERE key = 'Language'; INSERT INTO settings VALUES ('Language', '0');"
+	DELETE FROM settings WHERE key IN ('Language', 'SelectRouteApproach');
+	INSERT INTO settings VALUES ('Language', '0');
+	INSERT INTO settings VALUES ('SelectRouteApproach', '4');"
 start
 curl -s -m 300 -o "$DIR/import_result.html" -F cmd=wdpimportrun -F control=10 \
 	-F locos=on -F accessories=on -F feedbacks=on -F tracks=on -F routes=on \
