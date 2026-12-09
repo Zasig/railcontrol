@@ -107,7 +107,7 @@ Manager::Manager(Config& config)
 	nrOfTracksToReserve = static_cast<DataModel::Loco::NrOfTracksToReserve>(Utils::Integer::StringToInteger(storage->GetSetting("NrOfTracksToReserve"), 2));
 	lastMfxSid = static_cast<Address>(Utils::Integer::StringToInteger(storage->GetSetting("LastMfxSid"), 0));
 
-    controls[ControlIdWebServer] = new Server::Web::WebServer(*this, config.getStringValue("webserveraddress", "any"), config.getIntValue("webserverport", 8082));
+	controls[ControlIdWebServer] = new Server::Web::WebServer(*this, config.getStringValue("webserveraddress", "any"), config.getIntValue("webserverport", 8082));
 
 	if (config.getBoolValue("z21server", false))
 	{
@@ -937,20 +937,6 @@ Loco* Manager::GetLocoInternal(const ControlID controlID, const Protocol protoco
 	return nullptr;
 }
 
-Loco* Manager::GetLocoInternal(const Protocol protocol, const Address address) const
-{
-	for (auto& l : locos)
-	{
-		Loco* loco = l.second;
-		if ((loco->GetProtocol() == protocol)
-			&& (loco->GetAddress() == address))
-		{
-			return loco;
-		}
-	}
-	return nullptr;
-}
-
 LocoBase* Manager::GetLocoBaseInternal(const DataModel::ObjectIdentifier& locoBaseIdentifier) const
 {
 	// FIXME: this method should be removed
@@ -1206,41 +1192,6 @@ void Manager::LocoSpeed(const ControlType controlType,
 	LocoBasePublishSpeed(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, newSpeed);
 }
 
-void Manager::LocoSpeed(const ControlType controlType,
-	const Protocol protocol,
-	const Address address,
-	const Speed speed)
-{
-	ControlID controlID;
-	LocoID locoID;
-	LocoType locoType;
-	Address serverAddress;
-	std::string name;
-	Speed newSpeed;
-	{
-		std::lock_guard<std::mutex> guard(locoMutex);
-		DataModel::Loco* loco = GetLocoInternal(protocol, address);
-		if (!loco)
-		{
-			return;
-		}
-
-		const bool change = LocoBaseSpeedInternal(loco, speed);
-		if (!change)
-		{
-			return;
-		}
-
-		controlID = loco->GetControlID();
-		locoID = loco->GetID();
-		locoType = loco->GetLocoType();
-		serverAddress = loco->GetServerAddress();
-		name = loco->GetName();
-		newSpeed = loco->GetSpeed();
-	}
-	LocoBasePublishSpeed(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, newSpeed);
-}
-
 Speed Manager::LocoSpeed(const LocoID locoID) const
 {
 	std::lock_guard<std::mutex> guard(locoMutex);
@@ -1285,39 +1236,6 @@ void Manager::LocoOrientation(const ControlType controlType,
 	return;
 }
 
-void Manager::LocoOrientation(const ControlType controlType,
-	const Protocol protocol,
-	const Address address,
-	const Orientation orientation)
-{
-	ControlID controlID;
-	LocoID locoID;
-	LocoType locoType;
-	Address serverAddress;
-	std::string name;
-	Orientation newOrientation;
-	{
-		std::lock_guard<std::mutex> guard(locoMutex);
-		DataModel::Loco* loco = GetLocoInternal(protocol, address);
-		if (!loco)
-		{
-			return;
-		}
-		const bool change = LocoBaseOrientation(loco, orientation);
-		if (!change)
-		{
-			return;
-		}
-		controlID = loco->GetControlID();
-		locoID = loco->GetID();
-		locoType = loco->GetLocoType();
-		serverAddress = loco->GetServerAddress();
-		name = loco->GetName();
-		newOrientation = loco->GetOrientation();
-	}
-	LocoBasePublishOrientation(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, newOrientation);
-}
-
 void Manager::LocoFunctionState(const ControlType controlType,
 	const ControlID controlID,
 	const Protocol protocol,
@@ -1350,40 +1268,6 @@ void Manager::LocoFunctionState(const ControlType controlType,
 	}
 	LocoBasePublishFunctionState(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, function, newState);
 	return;
-}
-
-void Manager::LocoFunctionState(const ControlType controlType,
-	const Protocol protocol,
-	const Address address,
-	const LocoFunctionNr function,
-	const DataModel::LocoFunctionState state)
-{
-	ControlID controlID;
-	LocoID locoID;
-	LocoType locoType;
-	Address serverAddress;
-	std::string name;
-	DataModel::LocoFunctionState newState;
-	{
-		std::lock_guard<std::mutex> guard(locoMutex);
-		DataModel::Loco* loco = GetLocoInternal(protocol, address);
-		if (!loco)
-		{
-			return;
-		}
-		const bool change = LocoBaseFunctionState(loco, function, state);
-		if (!change)
-		{
-			return;
-		}
-		controlID = loco->GetControlID();
-		locoID = loco->GetID();
-		locoType = loco->GetLocoType();
-		serverAddress = loco->GetServerAddress();
-		name = loco->GetName();
-		newState = loco->GetFunctionState(function);
-	}
-	LocoBasePublishFunctionState(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, function, newState);
 }
 
 /***************************
@@ -1983,127 +1867,25 @@ void Manager::AccessoryBaseState(const ControlType controlType,
 	Accessory* accessory = GetAccessory(controlID, protocol, address, static_cast<AddressPort>(state));
 	if (accessory)
 	{
-		DataModel::AccessoryState finalState = accessory->CalculateInvertedAccessoryState(state);
-		
-		// Check if state is already correct to avoid echo/double-switching
-		if (accessory->GetAccessoryState() == finalState)
-		{
-			logger->Debug("Accessory {0} already in state {1}, ignoring", accessory->GetName(), static_cast<int>(finalState));
-			return;
-		}
-		
-		AccessoryState(controlType, accessory, finalState, true);
+		AccessoryState(controlType, accessory, accessory->CalculateInvertedAccessoryState(state), true);
 		return;
 	}
 
 	Switch* mySwitch = GetSwitch(controlID, protocol, address);
 	if (mySwitch)
 	{
-		DataModel::AccessoryState calculatedState = mySwitch->CalculateInvertedSwitchState(address, state);
-		
-		// Check if state is already correct to avoid echo/double-switching
-		if (mySwitch->GetAccessoryState() == calculatedState)
-		{
-			logger->Debug("Switch {0} already in state {1}, ignoring", mySwitch->GetName(), static_cast<int>(calculatedState));
-			return;
-		}
-		
-		SwitchState(controlType, mySwitch, calculatedState, true);
+		SwitchState(controlType, mySwitch, mySwitch->CalculateInvertedSwitchState(address, state), true);
 		return;
 	}
 
 	Signal* signal = GetSignal(controlID, protocol, address);
 	if (signal)
 	{
-		DataModel::AccessoryState finalState = signal->CalculateMappedSignalState(address, state);
-		
-		// Check if state is already correct to avoid echo/double-switching
-		if (signal->GetAccessoryState() == finalState)
-		{
-			logger->Debug("Signal {0} already in state {1}, ignoring", signal->GetName(), static_cast<int>(finalState));
-			return;
-		}
-		
-		SignalState(controlType, signal, finalState, true);
+		SignalState(controlType, signal, signal->CalculateMappedSignalState(address, state), true);
 		return;
 	}
 
 	logger->Warning(Languages::TextAccessoryControlProtocolAddressDoesNotExist, controlID, Utils::Utils::ProtocolToString(protocol), address);
-}
-
-void Manager::AccessoryBaseState(const ControlType controlType,
-	const Protocol protocol,
-	const Address address,
-	const DataModel::AccessoryState state,
-	const bool skipInversion)
-{
-	// Find accessory by protocol and address only (no controlID)
-	Accessory* accessory = nullptr;
-	{
-		std::lock_guard<std::mutex> guard(accessoryMutex);
-		for (auto& a : accessories)
-		{
-			if ((a.second->GetProtocol() == protocol) && (a.second->GetAddress() == address))
-			{
-				accessory = a.second;
-				break;
-			}
-		}
-	}
-	if (accessory)
-	{
-		DataModel::AccessoryState finalState = skipInversion ? state : accessory->CalculateInvertedAccessoryState(state);
-		logger->Debug("Accessory found: {0}, input state={1}, calculated state={2}, skipInversion={3}", accessory->GetName(), static_cast<int>(state), static_cast<int>(finalState), skipInversion);
-		// Always execute commands from CS2 (do not ignore identical states coming from CS2)
-		AccessoryState(controlType, accessory, finalState, true);
-		return;
-	}
-
-	// Find switch by protocol and address only
-	Switch* mySwitch = nullptr;
-	{
-		std::lock_guard<std::mutex> guard(switchMutex);
-		for (auto& s : switches)
-		{
-			if ((s.second->GetProtocol() == protocol) && (s.second->UsesAddress(address)))
-			{
-				mySwitch = s.second;
-				break;
-			}
-		}
-	}
-	if (mySwitch)
-	{
-		DataModel::AccessoryState calculatedState = skipInversion ? state : mySwitch->CalculateInvertedSwitchState(address, state);
-		logger->Debug("Switch found: {0}, input state={1}, calculated state={2}, skipInversion={3}", mySwitch->GetName(), static_cast<int>(state), static_cast<int>(calculatedState), skipInversion);
-		// Always execute commands from CS2 (do not ignore identical states coming from CS2)
-		SwitchState(controlType, mySwitch, calculatedState, true);
-		return;
-	}
-
-	// Find signal by protocol and address only
-	Signal* signal = nullptr;
-	{
-		std::lock_guard<std::mutex> guard(signalMutex);
-		for (auto& sig : signals)
-		{
-			if ((sig.second->GetProtocol() == protocol) && (sig.second->UsesAddress(address)))
-			{
-				signal = sig.second;
-				break;
-			}
-		}
-	}
-	if (signal)
-	{
-		DataModel::AccessoryState finalState = skipInversion ? state : signal->CalculateMappedSignalState(address, state);
-		logger->Debug("Signal found: {0}, input state={1}, calculated state={2}, skipInversion={3}", signal->GetName(), static_cast<int>(state), static_cast<int>(finalState), skipInversion);
-		// Always execute commands from CS2 (do not ignore identical states coming from CS2)
-		SignalState(controlType, signal, finalState, true);
-		return;
-	}
-
-	logger->Warning(Languages::TextAccessoryControlProtocolAddressDoesNotExist, ControlIdNone, Utils::Utils::ProtocolToString(protocol), address);
 }
 
 void Manager::AccessoryBaseState(const ControlType controlType,
@@ -5339,9 +5121,7 @@ bool Manager::LocoBaseAddTimeTable(const ObjectIdentifier& locoBaseIdentifier,
 
 string Manager::GetCs2Lokomotive() const
 {
-	// Format according to CS2 specification (matching can2udp format)
-	// Note: .major is not used, only .minor=3
-	string out("[lokomotive]\nversion\n .minor=3\nsession\n .id=");
+	string out("[lokomotive]\nversion\n .major=0\n .minor=3\nsession\n .id=");
 	out += "1"; // FIXME: replace with mfx-neuanmeldezähler
 	{
 		std::lock_guard<std::mutex> guard(locoMutex);
@@ -5349,94 +5129,110 @@ string Manager::GetCs2Lokomotive() const
 		{
 			out += "\nlokomotive";
 			out += "\n .name=" + loco.second->GetName();
-			out += "\n .uid=0x";
+			out += "\n .typ=";
 			const Address address = loco.second->GetAddress();
 			uint32_t uid;
 			switch(loco.second->GetProtocol())
 			{
 				case ProtocolMM:
+					out += "mm2_prog";
 					uid = address;
-					out += Utils::Integer::IntegerToHex(uid);
-					out += "\n .adresse=0x" + Utils::Integer::IntegerToHex(address);
-					out += "\n .typ=mm2_prg";
 					break;
 
 				case ProtocolDCC:
+					out += "dcc";
 					uid = address + 0xC000;
-					out += Utils::Integer::IntegerToHex(uid);
-					out += "\n .adresse=0x" + Utils::Integer::IntegerToHex(address);
-					out += "\n .typ=dcc";
 					break;
 
 				case ProtocolMFX:
+					out += "mfx";
 					uid = address + 0x4000;
-					out += Utils::Integer::IntegerToHex(uid);
-					out += "\n .adresse=0x" + Utils::Integer::IntegerToHex(address);
-					out += "\n .typ=mfx";
 					break;
 
 				default:
-					uid = address;
-					out += Utils::Integer::IntegerToHex(uid);
-					out += "\n .adresse=0x" + Utils::Integer::IntegerToHex(address);
-					out += "\n .typ=mm2_prg";
+					out += "unknown";
+					uid = 0;
 					break;
 			}
-			out += "\n .icon=" + loco.second->GetName();
-			out += "\n .av=15";
-			out += "\n .bv=15";
-			out += "\n .volume=255";
+			out += "\n .uid=0x" + Utils::Integer::IntegerToHex(uid);
+			out += "\n .adresse=0x" + Utils::Integer::IntegerToHex(address);
+			out += "\n .icon=";
+			out += "\n .symbol=";
+			out += "\n .av=0";
+			out += "\n .bv=0";
+			out += "\n .velocity=" + to_string(loco.second->GetSpeed());
+			out += "\n .richtung=" + to_string(loco.second->GetOrientation());
 			out += "\n .tachomax=120";
 			out += "\n .vmax=255";
 			out += "\n .vmin=1";
-			for (LocoFunctionNr nr = 0; nr < 16; ++nr)
+			for (LocoFunctionNr nr = 0; nr < 32; ++nr)
 			{
 				out += "\n .funktionen";
+				if (nr >= 16)
+				{
+					out += "_2";
+				}
 				out += "\n ..nr=" + to_string(nr);
-				uint8_t typ = Hardware::Protocols::MaerklinCANCommon::MapLocofunctionRailControlToCs2(nr, loco.second->GetFunctionIcon(nr));
-				DataModel::LocoFunctionType functionType = loco.second->GetFunctionType(nr);
-				if (functionType == DataModel::LocoFunctionTypeMoment)
-				{
-					typ |= 0x80; // Set bit 7 for moment function
-				}
-				if (typ != 0)
-				{
-					out += "\n ..typ=" + to_string(typ);
-				}
-				if (loco.second->GetFunctionState(nr))
-				{
-					out += "\n ..wert=1";
-				}
+				out += "\n ..typ=" + to_string(Hardware::Protocols::MaerklinCANCommon::MapLocofunctionRailControlToCs2(nr, loco.second->GetFunctionIcon(nr)));
+				out += "\n ..dauer=" + to_string(loco.second->GetFunctionType(nr));
+				out += "\n ..wert=" + to_string(loco.second->GetFunctionState(nr));;
 			}
 		}
 	}
 	return out + "\n";
 }
 
+string Manager::GetCs2Magnetartikel(const AccessoryBase* accessoryBase)
+{
+	string out = "\nartikel";
+	out += "\n .id=" + to_string(accessoryBase->GetAddress());
+	out += "\n .name=";
+	const Object* object = dynamic_cast<const Object*>(accessoryBase);
+	if (object)
+	{
+		out += object->GetName();
+	}
+	else
+	{
+		out += to_string(accessoryBase->GetAddress());
+	}
+
+	out += "\n .typ=std_rot_gruen";
+	out += "\n .schaltzeit=" + to_string(accessoryBase->GetAccessoryPulseDuration());
+	out += "\n .dectyp=";
+	switch(accessoryBase->GetProtocol())
+	{
+		case ProtocolMM:
+			out += "mm2";
+			break;
+
+		case ProtocolDCC:
+			out += "dcc";
+			break;
+
+		default:
+			out += "unknown";
+			break;
+	}
+	return out + "\n";
+}
+
 string Manager::GetCs2Magnetartikel() const
 {
-	string out("[magnetartikel]\nversion\n .minor=1");
+	string out("[magnetartikel]\nversion\n. major=0\n. minor=1");
 	{
 		std::lock_guard<std::mutex> guard(accessoryMutex);
 		for (auto& accessory : accessories)
 		{
-			out += "\nartikel";
-			out += "\n .id=" + to_string(accessory.second->GetAddress());
-			out += "\n .name=" + accessory.second->GetName();
+			out += GetCs2Magnetartikel(accessory.second);
 			out += "\n .typ=std_rot_gruen";
-            out += "\n .stellung=" + to_string(accessory.second->GetAccessoryState());
-			out += "\n .schaltzeit=" + to_string(accessory.second->GetAccessoryPulseDuration());
-            out += "\n .decoder=ein_neu";
-			out += "\n .dectyp=" + string(accessory.second->GetProtocol() == ProtocolDCC ? "dcc" : "mm2");
 		}
 	}
 	{
 		std::lock_guard<std::mutex> guard(switchMutex);
 		for (auto& mySwitch : switches)
 		{
-			out += "\nartikel";
-			out += "\n .id=" + to_string(mySwitch.second->GetAddress());
-			out += "\n .name=" + mySwitch.second->GetName();
+			out += GetCs2Magnetartikel(mySwitch.second);
 			out += "\n .typ=";
 			switch (mySwitch.second->GetAccessoryType())
 			{
@@ -5458,22 +5254,16 @@ string Manager::GetCs2Magnetartikel() const
 					break;
 
 				default:
-					out += "rechtsweiche";
+					out += "y_weiche";
 					break;
 			}
-            out += "\n .stellung=" + to_string(mySwitch.second->GetAccessoryState());
-			out += "\n .schaltzeit=" + to_string(mySwitch.second->GetAccessoryPulseDuration());
-            out += "\n .decoder=ein_neu";
-			out += "\n .dectyp=" + string(mySwitch.second->GetProtocol() == ProtocolDCC ? "dcc" : "mm2");
 		}
 	}
 	{
 		std::lock_guard<std::mutex> guard(signalMutex);
 		for (auto& signal : signals)
 		{
-			out += "\nartikel";
-			out += "\n .id=" + to_string(signal.second->GetAddress());
-			out += "\n .name=" + signal.second->GetName();
+			out += GetCs2Magnetartikel(signal.second);
 			out += "\n .typ=";
 			switch (signal.second->GetAccessoryType())
 			{
@@ -5502,10 +5292,6 @@ string Manager::GetCs2Magnetartikel() const
 					out += "lichtsignal_HP01";
 					break;
 			}
-            out += "\n .stellung=" + to_string(signal.second->GetAccessoryState());
-			out += "\n .schaltzeit=" + to_string(signal.second->GetAccessoryPulseDuration());
-            out += "\n .decoder=ein_neu";
-			out += "\n .dectyp=" + string(signal.second->GetProtocol() == ProtocolDCC ? "dcc" : "mm2");
 		}
 	}
 	return out + "\n";

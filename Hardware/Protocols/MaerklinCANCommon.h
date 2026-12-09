@@ -140,9 +140,7 @@ namespace Hardware { namespace Protocols
 
 			std::atomic_bool run;
 
-		protected:
-			// Enums and methods needed by derived classes (like CS2Client)
-			typedef unsigned char CanLength;
+		private:
 			typedef uint16_t MfxCounter;
 
 			enum CanCommand : unsigned char
@@ -178,15 +176,6 @@ namespace Hardware { namespace Protocols
 				CanResponseResponse = 0x01
 			};
 
-			void CreateCommandHeader(unsigned char* const buffer,
-				const CanCommand command,
-				const CanResponse response,
-				const CanLength length);
-
-			void CreateLocalIDLoco(unsigned char* buffer, const Protocol protocol, const Address address) const;
-			void CreateLocalIDAccessory(unsigned char* buffer, const Protocol protocol, const Address address) const;
-
-		private:
 			enum CanDeviceType : uint16_t
 			{
 				CanDeviceGfp            = 0x0000,
@@ -293,6 +282,7 @@ namespace Hardware { namespace Protocols
 
 
 			typedef unsigned char CanPrio;
+			typedef unsigned char CanLength;
 			typedef uint32_t CanUid;
 			typedef uint16_t CanHash;
 			typedef uint16_t CanFileCrc;
@@ -320,6 +310,12 @@ namespace Hardware { namespace Protocols
 				std::string data;
 				uint8_t frames; // number of follow-up frames received
 			};
+
+			void CreateCommandHeader(unsigned char* const buffer,
+				const CanCommand command,
+				const CanResponse response,
+				const CanLength length);
+
 			inline void ParseAddressProtocol(const unsigned char* const buffer,
 				Address& address,
 				Protocol& protocol,
@@ -396,10 +392,6 @@ namespace Hardware { namespace Protocols
 			}
 
 			void ParseCommandSystem(const unsigned char* const buffer);
-			void ParseCommandLocoSpeed(const unsigned char* const buffer);
-			void ParseCommandLocoDirection(const unsigned char* const buffer);
-			void ParseCommandLocoFunction(const unsigned char* const buffer);
-			void ParseCommandAccessory(const unsigned char* const buffer);
 			void ParseResponseDiscovery(const unsigned char* const buffer);
 			void ParseResponseMfxBind(const unsigned char* const buffer);
 			void ParseResponseMfxVerify(const unsigned char* const buffer);
@@ -467,6 +459,9 @@ namespace Hardware { namespace Protocols
 
 			static CanHash CalcHash(const CanUid uid);
 			void GenerateUidHash();
+
+			void CreateLocalIDLoco(unsigned char* buffer, const Protocol protocol, const Address address) const;
+			void CreateLocalIDAccessory(unsigned char* buffer, const Protocol protocol, const Address address) const;
 
 			void Wait(const unsigned int duration) const;
 			void PingSender();
