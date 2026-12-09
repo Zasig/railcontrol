@@ -82,8 +82,6 @@ const char* Languages::languages[MaxTexts][MaxLanguages] =
 /* TextAtUnlock */ { "At unlock", "Beim Auflösen", "Durante liberar" },
 /* TextAutomaticallyAddUnknownFeedbacks */ { "Automatically add unknown feedbacks", "Füge unbekannte Rückmelder automatisch hinzu", "Añadir retroseñales desconocidos automaticamente" },
 /* TextAutomode */ { "Automode", "Automode", "Modo automático" },
-/* TextApiServerStarted */ { "API server started", "API-Server wurde gestartet", "Servidor API encendido" },
-/* TextApiServerStopped */ { "API server stopped", "API-Server wurde gestoppt", "Servidor API apagado" },
 /* TextBacktraceLine */ { "{0}: {1}", "{0}: {1}", "{0}: {1}" },
 /* TextBaseAddress */ { "Baseaddress", "Basisadresse", "Dirección basica" },
 /* TextBasic */ { "Basic data", "Basisdaten", "Datos básicos" },

@@ -14,7 +14,7 @@ RailControl ist eine C++-Anwendung zur Steuerung von Modellbahn-Anlagen. Ziel is
 - Wichtige Quellverzeichnisse:
   - DataModel: Kern-Domänenklassen (Track, Loco, Route, Feedback, Accessory, Signal, Cluster, LayoutItem). Hier sind Serialisierung, Geschäftslogik und Zustandsverwaltung implementiert.
   - Hardware: Implementierungen für Hardware-Protokolle, Caches (AccessoryCache, FeedbackCache, LocoCache) und Hardware-Parameter.
-  - Server: Netzwerk-Server und Schnittstellen. Unterteilungen: Api, Web, Z21, CS2.
+  - Server: Netzwerk-Server und Schnittstellen. Unterteilungen: Web, Z21, CS2.
   - Storage: Persistenzschicht (StorageHandler) - SQLite-basiert.
   - Logger, Utils: Hilfsklassen, Internationalisierung (Languages).
 
@@ -37,10 +37,8 @@ RailControl ist eine C++-Anwendung zur Steuerung von Modellbahn-Anlagen. Ziel is
   - Capabilities: Jede Zentrale meldet unterstützte Fähigkeiten (Loco, Accessory, Feedback usw.).
   - Protocols: Mehrere Protokolle pro Zentrale möglich (DCC, Märklin, Z21, CAN etc.).
 
-- Server & API
-  - WebServer: Bietet Web-UI und JSON-API. ApiServer/ApiClient implementieren einen minimalen HTTP-Server (siehe Server/Api/ApiServer.cpp, ApiClient.cpp).
-  - API-Endpunkte: /api/v1/booster, /api/v1/status, /api/v1/layers, /api/v1/layout, /api/v1/locos, /api/v1/switches/{id}/toggle, /api/v1/routes, /api/v1/routes/{id}/execute.
-  - Web UI: Ein in ApiClient eingebettetes HTML/JS bedient Gleisbild, Layer-Auswahl, Switch-Toggle und Route-Ausführung (siehe ServeHtmlUI()).
+- Server
+  - WebServer: Bietet die Web-UI (siehe Server/Web/WebServer.cpp, WebClient.cpp).
 
 - Storage
   - StorageHandler (Storage/StorageHandler.*) kapselt Persistenz mit SQLite. Beim Start werden alle Entities geladen (AllTracks, AllLocos, AllFeedbacks etc.) und in Manager-Maps registriert.
@@ -50,13 +48,13 @@ RailControl ist eine C++-Anwendung zur Steuerung von Modellbahn-Anlagen. Ziel is
 - Manager startet mehrere Threads:
   - debounceThread: Aggregiert Feedback-Events und reduziert Prell-Effekte bevor diese zu Track-Status-Änderungen werden.
   - controlCheckerThread: Prüft regelmäßig angemeldete Controls/HW-Handler und setzt ggf. Status/Neustarts.
-  - Pro-Client-Threads: ApiClient erzeugt pro Verbindung einen Thread (clientThread) zur Verarbeitung.
+  - Pro-Client-Threads: WebClient erzeugt pro Verbindung einen Thread (clientThread) zur Verarbeitung.
 - Synchronisation:
   - Für jede Objektmap existiert ein eigenständiger mutex (z.B. trackMutex). Methoden verwenden std::lock_guard für atomare Zugriffe.
   - Publish- und Update-Pfade halten Locks möglichst kurz, jedoch sind einige Operationen (z.B. RouteExecute) komplex und erfordern Koordination zwischen mehreren Objekten.
 
 5. Netzwerk- und Protokollverarbeitung
-- TCP-Server/Client: Generic Network::TcpServer/TcpConnection ist Grundlage für ApiServer und andere Dienste.
+- TCP-Server/Client: Generic Network::TcpServer/TcpConnection ist Grundlage für WebServer und andere Dienste.
 - Protokollimplementierungen befinden sich unter Hardware/Protocols; zentrale Klasse HardwareHandler/ControlInterface übersetzt Manager-Aufrufe in Hardware-Befehle.
 
 6. Erweiterungspunkte und wie man neue Hardware hinzufügt
@@ -66,7 +64,7 @@ RailControl ist eine C++-Anwendung zur Steuerung von Modellbahn-Anlagen. Ziel is
 7. Wichtige Dateien / Einstiegspunkte
 - Manager.h / Manager.cpp — zentrale Koordination (Startpunkt der Logik nach Boot)
 - DataModel/*.h / .cpp — Domänenklassen (Track.h, Loco.h, Route.h, Feedback.h, Accessory.h)
-- Server/Api/ApiServer.cpp, ApiClient.cpp — einfache HTTP API und Web-UI
+- Server/Web/WebServer.cpp, WebClient.cpp — Web-UI
 - Hardware/* — Hardware-Integration, Protokolle
 - Storage/* — Persistenz (SQLite)
 - ArgumentHandler.cpp — CLI-Argumentverarbeitung
@@ -82,10 +80,9 @@ RailControl ist eine C++-Anwendung zur Steuerung von Modellbahn-Anlagen. Ziel is
 10. Weiterführende Hinweise für Entwickler
 - Achte auf Lock-Reihenfolgen um Deadlocks zu vermeiden (Manager hält viele mutexes). Halte Locks kurz.
 - Nutze Storage::TransactionGuard beim Schreiben in DB.
-- Für neue API-Endpunkte: ApiClient::HandleRequest erweitern, Server::Api::ApiServer registriert neue Verbindungen automatisch.
 
 Quellen und Dokumentation
 - In-Repository-Dokumentation: Documentation/de, Documentation/en, Documentation/es (z.B. config-accessories.md, automatic.md)
-- Code-Beispiele: Server/Api/ApiClient.cpp (Web-UI/JSON-API), DataModel/Track.h (Gleislogik), Manager.cpp (Lifecycle/Speicher/Worker).
+- Code-Beispiele: Server/Web/WebClient.cpp (Web-UI), DataModel/Track.h (Gleislogik), Manager.cpp (Lifecycle/Speicher/Worker).
 
 Wenn du spezielle Kapitel detaillierter möchtest (z.B. genaue UML-/Klassendiagramme, Thread-Interaktionen, Datenbank-Schema oder Beispiele für das Hinzufügen einer neuen Zentrale), sag mir bitte welches Thema — ich erweitere die Datei entsprechend.
