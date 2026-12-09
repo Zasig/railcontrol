@@ -305,6 +305,7 @@ namespace Import
 		if (options.locos)
 		{
 			ImportLocos(zip, options, result);
+			ImportTractions(zip, result);
 		}
 		if (options.accessories || options.feedbacks || options.tracks || options.routes)
 		{
@@ -425,6 +426,7 @@ namespace Import
 	{
 		string report = "Win-Digipet import report\n\nCreated: "
 			+ to_string(result.locosCreated) + " locos, "
+			+ to_string(result.multipleUnitsCreated) + " multiple units, "
 			+ to_string(result.switchesCreated) + " switches, "
 			+ to_string(result.signalsCreated) + " signals, "
 			+ to_string(result.accessoriesCreated) + " accessories, "
@@ -2064,6 +2066,103 @@ namespace Import
 			{
 				result.messages.push_back("Route " + route.name + ": not all switches and signals found");
 			}
+		}
+	}
+
+	void WinDigipetImport::ImportTractions(const ZipArchive& zip, Result& result)
+	{
+		if (!zip.Find("TRACTION2.DAT"))
+		{
+			return;
+		}
+		string data;
+		string error;
+		if (!zip.Extract("TRACTION2.DAT", data, error))
+		{
+			result.messages.push_back("TRACTION2.DAT: " + error);
+			return;
+		}
+		const string text = JetDatabase::Cp1252ToUtf8(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+		const map<string,DataModel::LocoConfig> existing = manager.MultipleUnitConfigByName();
+		// one traction per line: lead loco ID#?#?#name#settings#loco ID/orientation|...#?
+		for (auto& line : Split(text, '\n'))
+		{
+			const vector<string> fields = Split(Trim(line), '#');
+			if (fields.size() < 6)
+			{
+				continue;
+			}
+			const string name = Trim(fields[3]);
+			if (name.empty())
+			{
+				continue;
+			}
+			vector<LocoID> locos;
+			unsigned int wagons = 0;
+			string leadName;
+			for (auto& member : Split(fields[5], '|'))
+			{
+				const vector<string> parts = Split(member, '/');
+				if (parts.empty() || Trim(parts[0]).empty())
+				{
+					continue;
+				}
+				auto locoName = locoNamesById.find(ToInt(parts[0]));
+				if (locoName == locoNamesById.end())
+				{
+					// wagons have no digital address and are not imported
+					++wagons;
+					continue;
+				}
+				const DataModel::LocoConfig loco = manager.GetLocoByName(locoName->second);
+				if (loco.GetType() != LocoTypeLoco)
+				{
+					++wagons;
+					continue;
+				}
+				if (locos.empty())
+				{
+					leadName = locoName->second;
+				}
+				locos.push_back(loco.GetLocoID());
+			}
+			if (locos.size() < 2)
+			{
+				result.messages.push_back("Traction " + name + " skipped: " + to_string(locos.size()) + " loco and "
+					+ to_string(wagons) + " wagons, RailControl knows multiple units of locos only");
+				++result.skipped;
+				continue;
+			}
+			if (existing.count(name))
+			{
+				++result.skipped;
+				continue;
+			}
+			const DataModel::LocoConfig lead = manager.GetLocoByName(leadName);
+			vector<DataModel::Relation*> slaves;
+			for (auto locoId : locos)
+			{
+				slaves.push_back(new DataModel::Relation(&manager,
+					DataModel::ObjectIdentifier(ObjectTypeMultipleUnit, MultipleUnitNone),
+					DataModel::ObjectIdentifier(ObjectTypeLoco, locoId),
+					DataModel::Relation::RelationTypeMultipleUnitLoco));
+			}
+			string saveResult;
+			if (!manager.MultipleUnitSave(MultipleUnitNone, name, ControlNone, "", AddressDefault, AddressNone, 0, true,
+				MaxSpeed, DefaultTravelSpeed, DefaultReducedSpeed, DefaultCreepingSpeed, lead.GetTrainType(),
+				lead.GetFunctionStates(), slaves, saveResult))
+			{
+				for (auto slave : slaves)
+				{
+					delete slave;
+				}
+				result.messages.push_back("Traction " + name + ": " + saveResult);
+				++result.skipped;
+				continue;
+			}
+			++result.multipleUnitsCreated;
+			result.checks.push_back("Multiple unit " + name + ": the direction of the single locos and the wagons ("
+				+ to_string(wagons) + ") are not imported, the functions are those of the first loco");
 		}
 	}
 
