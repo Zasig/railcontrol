@@ -5511,61 +5511,6 @@ string Manager::GetCs2Magnetartikel() const
 	return out + "\n";
 }
 
-string Manager::GetCs2Fahrstrassen() const
-{
-	string out("[fahrstrassen]\nversion\n .major=0\n .minor=1");
-	{
-		std::lock_guard<std::mutex> guard(routeMutex);
-		for (auto& route : routes)
-		{
-			out += "\nfahrstrasse";
-			out += "\n .name=" + route.second->GetName();
-			out += "\n .id=" + to_string(route.second->GetID());
-
-			// Add switches/accessories that are part of this route (relationsAtLock)
-			const auto& relations = route.second->GetRelationsAtLock();
-			int itemIndex = 0;
-			for (const auto& relation : relations)
-			{
-				ObjectType objectType = relation->ObjectType2();
-				ObjectID objectId = relation->ObjectID2();
-				DataModel::AccessoryState state = static_cast<DataModel::AccessoryState>(relation->GetData());
-
-				// Only include switches and signals
-				if (objectType == ObjectTypeSwitch || objectType == ObjectTypeSignal)
-				{
-					Address address = 0;
-					if (objectType == ObjectTypeSwitch)
-					{
-						const DataModel::Switch* sw = GetSwitch(static_cast<SwitchID>(objectId));
-						if (sw)
-						{
-							address = sw->GetAddress();
-						}
-					}
-					else if (objectType == ObjectTypeSignal)
-					{
-						const DataModel::Signal* sig = GetSignal(static_cast<SignalID>(objectId));
-						if (sig)
-						{
-							address = sig->GetAddress();
-						}
-					}
-
-					if (address > 0)
-					{
-						out += "\n .item";
-						out += "\n ..id=" + to_string(itemIndex++);
-						out += "\n ..magnetartikel=" + to_string(address);
-						out += "\n ..stellung=" + to_string(state);
-					}
-				}
-			}
-		}
-	}
-	return out + "\n";
-}
-
 string Manager::GetCs2GBS() const
 {
 	string out("[gleisbild]\nversion\n. major=1");
