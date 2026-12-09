@@ -162,7 +162,7 @@ class Sim:
                 text = text[:pos] + '\0' * len(name) + text[pos + len(name):]
         return [rid for _, rid in sorted(found)]
 
-    def run(self, nr_locos, duration, seed, first_tracks=(), stall_s=60):
+    def run(self, nr_locos, duration, seed, first_tracks=(), stall_s=60, journey=0, after='stop'):
         lay = self.layout
         log = open(self.logfile, encoding='utf-8', errors='replace')
         log.seek(0, 2)
@@ -174,8 +174,13 @@ class Sim:
         for t in threads:
             t.start()
         self.get(cmd='booster', on='true')
-        for _, track in placed:
-            self.get(cmd='trackstartloco', track=track)
+        for number, (name, track) in enumerate(placed):
+            if journey and number == 0:
+                # the first placed loco drives the journey, it has to be placed on its start track
+                answer = self.get(cmd='locostartjourney', track=track, journey=journey, after=after)
+                print(f'journey {journey} ({after}) with {name}:', re.sub(r'<[^>]*>', '', answer).strip(), flush=True)
+            else:
+                self.get(cmd='trackstartloco', track=track)
         print('placed:', ', '.join(f'{n} on {lay.tracks[t]["name"]}' for n, t in placed), flush=True)
         heading = re.compile(r'^\S+ \S+: Info: (.+?): (?:Heading to .+? via |Fahre via )(.+)$')
         end = time.time() + duration
@@ -236,6 +241,10 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--place', action='append', default=[], metavar='TRACK',
                     help='place a loco on this track first (repeatable)')
+    ap.add_argument('--journey', type=int, default=0, metavar='ID',
+                    help='the loco placed first drives this journey instead of automode')
+    ap.add_argument('--after', default='stop', choices=('stop', 'automode', 'repeat'),
+                    help='what the journey loco does after the journey')
     args = ap.parse_args()
     sim = Sim(args)
     if not sim.layout.auto:
@@ -243,7 +252,7 @@ def main():
     unknown = [t for t in args.place if t not in sim.layout.track_by_name]
     if unknown:
         sys.exit('unknown tracks: ' + ', '.join(unknown))
-    sim.run(args.locos, args.duration, args.seed, args.place)
+    sim.run(args.locos, args.duration, args.seed, args.place, journey=args.journey, after=args.after)
 
 
 if __name__ == '__main__':

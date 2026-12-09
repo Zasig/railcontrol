@@ -19,7 +19,9 @@ stop() {
 	# shutdown waits for locos in automode, kill the instance listening on the port
 	pid=$(ss -ltnp | grep ":$PORT " | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
 	[ -n "$pid" ] && kill "$pid"
-	for i in $(seq 1 10); do ss -ltn | grep -q ":$PORT " || return 0; sleep 1; done
+	for i in $(seq 1 30); do ss -ltn | grep -q ":$PORT " || return 0; sleep 1; done
+	[ -n "$pid" ] && kill -9 "$pid"
+	for i in $(seq 1 5); do ss -ltn | grep -q ":$PORT " || return 0; sleep 1; done
 	echo "instance on port $PORT does not stop" >&2; exit 1
 }
 start() {
