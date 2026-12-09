@@ -84,5 +84,3 @@ RailControl ist eine C++-Anwendung zur Steuerung von Modellbahn-Anlagen. Ziel is
 Quellen und Dokumentation
 - In-Repository-Dokumentation: Documentation/de, Documentation/en, Documentation/es (z.B. config-accessories.md, automatic.md)
 - Code-Beispiele: Server/Web/WebClient.cpp (Web-UI), DataModel/Track.h (Gleislogik), Manager.cpp (Lifecycle/Speicher/Worker).
-
-Wenn du spezielle Kapitel detaillierter möchtest (z.B. genaue UML-/Klassendiagramme, Thread-Interaktionen, Datenbank-Schema oder Beispiele für das Hinzufügen einer neuen Zentrale), sag mir bitte welches Thema — ich erweitere die Datei entsprechend.
