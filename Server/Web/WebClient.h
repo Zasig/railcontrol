@@ -36,6 +36,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "ResponseHtml.h"
 #include "Server/Web/WebClientCluster.h"
 #include "Server/Web/WebClientCounter.h"
+#include "Server/Web/WebClientTurntable.h"
 #include "Server/Web/WebClientRoute.h"
 #include "Server/Web/WebClientSignal.h"
 #include "Server/Web/WebClientStatic.h"
@@ -84,6 +85,7 @@ namespace Server { namespace Web
 				route(manager, *this, logger),
 				text(manager, *this),
 				counter(manager, *this),
+				turntable(manager, *this),
 				headOnly(false),
 				buttonID(0)
 			{
@@ -362,6 +364,7 @@ namespace Server { namespace Web
 			WebClientRoute route;
 			WebClientText text;
 			WebClientCounter counter;
+			WebClientTurntable turntable;
 			bool headOnly;
 			unsigned int buttonID;
 	};

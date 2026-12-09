@@ -16,6 +16,10 @@ URL=http://localhost:$PORT/
 stop() {
 	curl -s -m 5 -o /dev/null "$URL?cmd=shutdown" || true
 	for i in $(seq 1 15); do ss -ltn | grep -q ":$PORT " || return 0; sleep 1; done
+	# shutdown waits for locos in automode, kill the instance listening on the port
+	pid=$(ss -ltnp | grep ":$PORT " | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
+	[ -n "$pid" ] && kill "$pid"
+	for i in $(seq 1 10); do ss -ltn | grep -q ":$PORT " || return 0; sleep 1; done
 	echo "instance on port $PORT does not stop" >&2; exit 1
 }
 start() {

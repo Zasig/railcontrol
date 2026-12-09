@@ -208,6 +208,12 @@ Manager::Manager(Config& config)
 		logger->Info(Languages::TextLoadedCounter, counter.second->GetID(), counter.second->GetName());
 	}
 
+	storage->AllTurntables(this, turntables);
+	for (auto& turntable : turntables)
+	{
+		logger->Info(Languages::TextLoadedTurntable, turntable.second->GetID(), turntable.second->GetName());
+	}
+
 	storage->AllLocos(locos);
 	for (auto& loco : locos)
 	{
@@ -322,6 +328,7 @@ Manager::~Manager()
 		DeleteAllMapEntries(multipleUnits, multipleUnitMutex);
 		DeleteAllMapEntries(locos, locoMutex);
 		DeleteAllMapEntries(counters, counterMutex);
+		DeleteAllMapEntries(turntables, turntableMutex);
 		DeleteAllMapEntries(routes, routeMutex);
 		DeleteAllMapEntries(clusters, clusterMutex);
 		DeleteAllMapEntries(switches, switchMutex);
@@ -3740,6 +3747,14 @@ bool Manager::LayerHasElements(const Layer* layer,
 			return true;
 		}
 	}
+	for (auto& turntable : turntables)
+	{
+		if (turntable.second->IsVisibleOnLayer(layerId))
+		{
+			result = Logger::Logger::Format(Languages::GetText(Languages::TextLayerIsUsedByTurntable), layer->GetName(), turntable.second->GetName());
+			return true;
+		}
+	}
 	return false;
 }
 
@@ -4569,6 +4584,245 @@ bool Manager::CounterDelete(const CounterID counterID, string& result)
 		control.second->CounterDelete(counterID, counterName);
 	}
 	delete counter;
+	return true;
+}
+
+/***************************
+* Turntable                *
+***************************/
+
+Turntable* Manager::GetTurntable(const TurntableID turntableID) const
+{
+	std::lock_guard<std::mutex> guard(turntableMutex);
+	if (turntables.count(turntableID) != 1)
+	{
+		return nullptr;
+	}
+	return turntables.at(turntableID);
+}
+
+const map<string,DataModel::Turntable*> Manager::TurntableListByName() const
+{
+	map<string,DataModel::Turntable*> out;
+	std::lock_guard<std::mutex> guard(turntableMutex);
+	for (auto& turntable : turntables)
+	{
+		out[turntable.second->GetName()] = turntable.second;
+	}
+	return out;
+}
+
+bool Manager::TurntableSave(TurntableID turntableID,
+	const string& name,
+	const LayoutPosition posX,
+	const LayoutPosition posY,
+	const LayoutPosition posZ,
+	const LayoutItemSize size,
+	const ControlID controlID,
+	const Protocol protocol,
+	const Address address,
+	const unsigned char positions,
+	const unsigned short turnDuration,
+	const DataModel::AccessoryPulseDuration duration,
+	string& result)
+{
+	if (!CheckControlAccessoryProtocolAddress(controlID, protocol, address, result))
+	{
+		return false;
+	}
+
+	const LayoutItemSize checkedSize = (size == 0) ? LayoutItem::Width1 : size;
+	Turntable* turntable = GetTurntable(turntableID);
+	if (!CheckLayoutItemPosition(turntable, posX, posY, posZ, checkedSize, checkedSize, LayoutItem::Rotation0, result))
+	{
+		return false;
+	}
+
+	if (!turntable)
+	{
+		turntable = CreateAndAddObject(turntables, turntableMutex);
+	}
+
+	if (!turntable)
+	{
+		result = Languages::GetText(Languages::TextUnableToAddTurntable);
+		return false;
+	}
+
+	// if we have a new object we have to update turntableID
+	turntableID = turntable->GetID();
+
+	turntable->SetName(CheckObjectName(turntables, turntableMutex, turntableID, name.size() == 0 ? Languages::GetText(Languages::TextTurntable) : name));
+	turntable->SetPosX(posX);
+	turntable->SetPosY(posY);
+	turntable->SetPosZ(posZ);
+	turntable->SetWidth(checkedSize);
+	turntable->SetHeight(checkedSize);
+	turntable->SetRotation(LayoutItem::Rotation0);
+	turntable->SetControlID(controlID);
+	turntable->SetProtocol(protocol);
+	turntable->SetAddress(address);
+	turntable->SetPositions(positions);
+	turntable->SetTurnDuration(turnDuration);
+	turntable->SetAccessoryPulseDuration(duration);
+
+	TurntableSaveAndPublishSettings(turntable);
+	return true;
+}
+
+bool Manager::TurntablePosition(const TurntableID turntableID,
+	const LayoutPosition posX,
+	const LayoutPosition posY,
+	string& result)
+{
+	Turntable* turntable = GetTurntable(turntableID);
+	if (!turntable)
+	{
+		result = Languages::GetText(Languages::TextTurntableDoesNotExist);
+		return false;
+	}
+
+	if (!CheckLayoutItemPosition(turntable, posX, posY, turntable->GetPosZ(), turntable->GetWidth(), turntable->GetHeight(), LayoutItem::Rotation0, result))
+	{
+		return false;
+	}
+
+	turntable->SetPosX(posX);
+	turntable->SetPosY(posY);
+
+	TurntableSaveAndPublishSettings(turntable);
+	return true;
+}
+
+void Manager::TurntableSaveAndPublishSettings(const Turntable* const turntable)
+{
+	// save in db
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->Save(*turntable);
+	}
+
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		control.second->TurntableSettings(turntable->GetID(), turntable->GetName(), turntable->GetPosZ());
+	}
+}
+
+void Manager::TurntablePublishState(const ControlType controlType, const DataModel::Turntable* const turntable)
+{
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		control.second->TurntableState(controlType, turntable);
+	}
+}
+
+bool Manager::TurntableState(const ControlType controlType,
+	const TurntableID turntableID,
+	const DataModel::AccessoryState position,
+	const bool force,
+	const bool wait)
+{
+	if (boosterState == BoosterStateStop)
+	{
+		Warning(Languages::TextBoosterIsTurnedOff);
+		return false;
+	}
+
+	Turntable* turntable = GetTurntable(turntableID);
+	if (!turntable)
+	{
+		return false;
+	}
+
+	if (!turntable->IsValidPosition(position))
+	{
+		logger->Warning(Languages::TextTurntablePositionInvalid, turntable->GetName(), static_cast<unsigned int>(position));
+		return false;
+	}
+
+	if (!force && turntable->IsInUse())
+	{
+		logger->Warning(Languages::TextTurntableIsLocked, turntable->GetName());
+		return false;
+	}
+
+	if (turntable->GetAccessoryState() == position)
+	{
+		return true;
+	}
+
+	turntable->SetAccessoryState(position);
+	logger->Info(Languages::TextTurntableTurns, turntable->GetName(), static_cast<unsigned int>(position));
+	TurntablePublishState(controlType, turntable);
+
+	if (wait)
+	{
+		Utils::Utils::SleepForSeconds(turntable->GetTurnDuration());
+	}
+	return true;
+}
+
+bool Manager::TurntableRelease(const TurntableID turntableID)
+{
+	Turntable* turntable = GetTurntable(turntableID);
+	if (!turntable)
+	{
+		return false;
+	}
+	return turntable->Release(logger, ObjectIdentifier());
+}
+
+bool Manager::TurntableDelete(const TurntableID turntableID,
+	string& result)
+{
+	Turntable* turntable = nullptr;
+	{
+		std::lock_guard<std::mutex> guard(turntableMutex);
+		if (turntableID == TurntableNone || turntables.count(turntableID) != 1)
+		{
+			result = Languages::GetText(Languages::TextTurntableDoesNotExist);
+			return false;
+		}
+
+		turntable = turntables.at(turntableID);
+		if (!turntable)
+		{
+			result = Languages::GetText(Languages::TextTurntableDoesNotExist);
+			return false;
+		}
+
+		if (turntable->IsInUse())
+		{
+			result = Logger::Logger::Format(Languages::GetText(Languages::TextTurntableIsUsedByLoco), turntable->GetName(), GetLocoBaseName(turntable->GetLocoBase()));
+			return false;
+		}
+
+		ObjectIdentifier turntableIdentifier(ObjectTypeTurntable, turntableID);
+		if (ObjectIsPartOfRoute(turntableIdentifier, turntable, result))
+		{
+			return false;
+		}
+
+		turntables.erase(turntableID);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->DeleteTurntable(turntableID);
+	}
+
+	const string& name = turntable->GetName();
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		control.second->TurntableDelete(turntableID, name);
+	}
+
+	delete turntable;
 	return true;
 }
 
@@ -5440,7 +5694,8 @@ bool Manager::CheckPositionFree(const LayoutPosition posX, const LayoutPosition 
 		&& CheckLayoutPositionFree(posX, posY, posZ, result, switches, switchMutex)
 		&& CheckLayoutPositionFree(posX, posY, posZ, result, routes, routeMutex)
 		&& CheckLayoutPositionFree(posX, posY, posZ, result, signals, signalMutex)
-		&& CheckLayoutPositionFree(posX, posY, posZ, result, texts, textMutex);
+		&& CheckLayoutPositionFree(posX, posY, posZ, result, texts, textMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, result, turntables, turntableMutex);
 }
 
 bool Manager::CheckPositionFree(const LayoutPosition posX,
@@ -6061,6 +6316,9 @@ bool Manager::LayoutItemNewPosition(const DataModel::ObjectIdentifier& identifie
 
 		case ObjectTypeCounter:
 			return CounterPosition(id, posX, posY, result);
+
+		case ObjectTypeTurntable:
+			return TurntablePosition(id, posX, posY, result);
 
 		default:
 			return false;

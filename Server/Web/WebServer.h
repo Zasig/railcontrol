@@ -191,6 +191,14 @@ namespace Server { namespace Web
 				const DataModel::LayoutItem::LayoutPosition posZ) override;
 
 			void CounterState(const DataModel::Counter* const counter) override;
+
+			void TurntableDelete(const TurntableID turntableID, const std::string& name) override;
+
+			void TurntableSettings(const TurntableID turntableID,
+				const std::string& name,
+				const DataModel::LayoutItem::LayoutPosition posZ) override;
+
+			void TurntableState(const ControlType controlType, const DataModel::Turntable* const turntable) override;
 			void ProgramValue(const CvNumber cv, const CvValue value) override;
 			void DecoderDataMfx(const Hardware::Protocols::DecoderDataMfx& decoderDataMfx) override;
 

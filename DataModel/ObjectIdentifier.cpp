@@ -103,6 +103,13 @@ namespace DataModel
 			return;
 		}
 
+		objectID = static_cast<ObjectID>(Utils::Utils::GetIntegerMapEntry(arguments, "turntable", ObjectNone));
+		if (objectID != ObjectNone)
+		{
+			objectType = ObjectTypeTurntable;
+			return;
+		}
+
 		objectType = ObjectTypeNone;
 	}
 
@@ -209,6 +216,12 @@ namespace DataModel
 			objectID = Utils::Integer::StringToInteger(text.substr(9), ObjectNone);
 			return *this;
 		}
+		if (shortText.compare("turntable") == 0)
+		{
+			objectType = ObjectTypeTurntable;
+			objectID = Utils::Integer::StringToInteger(text.substr(9), ObjectNone);
+			return *this;
+		}
 
 		shortText = text.substr(0, 12);
 
@@ -275,6 +288,9 @@ namespace DataModel
 
 			case ObjectTypeCounter:
 				return "counter";
+
+			case ObjectTypeTurntable:
+				return "turntable";
 
 			default:
 				return "object";

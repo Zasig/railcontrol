@@ -49,6 +49,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagButtonPopup.h"
 #include "Server/Web/HtmlTagButtonPopupWide.h"
 #include "Server/Web/HtmlTagCounter.h"
+#include "Server/Web/HtmlTagTurntable.h"
 #include "Server/Web/HtmlTagFeedback.h"
 #include "Server/Web/HtmlTagImage.h"
 #include "Server/Web/HtmlTagInputCheckbox.h"
@@ -758,6 +759,38 @@ namespace Server { namespace Web
 			else if (cmd.compare("clusterdelete") == 0)
 			{
 				cluster.HandleClusterDelete(arguments);
+			}
+			else if (cmd.compare("turntablelist") == 0)
+			{
+				turntable.HandleTurntableList();
+			}
+			else if (cmd.compare("turntableedit") == 0)
+			{
+				turntable.HandleTurntableEdit(arguments);
+			}
+			else if (cmd.compare("turntablesave") == 0)
+			{
+				turntable.HandleTurntableSave(arguments);
+			}
+			else if (cmd.compare("turntableaskdelete") == 0)
+			{
+				turntable.HandleTurntableAskDelete(arguments);
+			}
+			else if (cmd.compare("turntabledelete") == 0)
+			{
+				turntable.HandleTurntableDelete(arguments);
+			}
+			else if (cmd.compare("turntableget") == 0)
+			{
+				turntable.HandleTurntableGet(arguments);
+			}
+			else if (cmd.compare("turntablestate") == 0)
+			{
+				turntable.HandleTurntableState(arguments);
+			}
+			else if (cmd.compare("turntablerelease") == 0)
+			{
+				turntable.HandleTurntableRelease(arguments);
 			}
 			else if (cmd.compare("counterlist") == 0)
 			{
@@ -2648,6 +2681,16 @@ namespace Server { namespace Web
 			content.AddChildTag(HtmlTagCounter(counter.second));
 		}
 
+		const map<TurntableID,DataModel::Turntable*>& turntables = manager.TurntableList();
+		for (auto& turntable : turntables)
+		{
+			if (!turntable.second->IsVisibleOnLayer(layer))
+			{
+				continue;
+			}
+			content.AddChildTag(HtmlTagTurntable(turntable.second));
+		}
+
 		ReplyHtmlWithHeader(content);
 	}
 
@@ -4457,6 +4500,7 @@ namespace Server { namespace Web
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"1,25 35,25\" fill=\"none\" stroke=\"black\"/><polygon points=\"4,25 4,23 8,23 8,25\" fill=\"black\" stroke=\"black\"/><polygon points=\"35,22 16,22 15,19 18,10 35,10\" stroke=\"black\" fill=\"black\"/><polygon points=\"20,12 25,12 25,15 19,15\" fill=\"white\"/><polyline points=\"26,10 30,8 26,6\" stroke=\"black\" fill=\"none\"/><circle cx=\"22\" cy=\"22\" r=\"3\"/><circle cx=\"30\" cy=\"22\" r=\"3\"/></svg>", "feedbacklist", Languages::TextEditFeedbacks));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"5,34 15,1\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"31,34 21,1\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"18,34 18,30\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"18,24 18,20\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"18,14 18,10\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"18,4 18,1\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/></svg>", "routelist", Languages::TextEditRoutes));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><text x=\"4\" y=\"22\" fill=\"black\" font-size=\"15\">1 2</text></svg>", "counterlist", Languages::TextEditCounters));
+		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><circle cx=\"18\" cy=\"18\" r=\"15\" stroke=\"black\" fill=\"none\"/><rect x=\"5\" y=\"15\" width=\"26\" height=\"6\" fill=\"black\"/></svg>", "turntablelist", Languages::TextEditTurntables));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><text x=\"4\" y=\"22\" fill=\"black\" font-size=\"15\">Text</text></svg>", "textlist", Languages::TextEditTexts));
 		menu.AddChildTag(menuConfig);
 
@@ -4511,6 +4555,7 @@ namespace Server { namespace Web
 			.AddChildTag(HtmlTag("li").AddClass("contextentry").AddClass("real_layer_only").AddContent(Languages::GetText(Languages::TextAddRoute)).AddAttribute("onClick", "loadPopup('/?cmd=routeedit&route=0');"))
 			.AddChildTag(HtmlTag("li").AddClass("contextentry").AddClass("real_layer_only").AddContent(Languages::GetText(Languages::TextAddText)).AddAttribute("onClick", "loadPopup('/?cmd=textedit&text=0');"))
 			.AddChildTag(HtmlTag("li").AddClass("contextentry").AddClass("real_layer_only").AddContent(Languages::GetText(Languages::TextAddCounter)).AddAttribute("onClick", "loadPopup('/?cmd=counteredit&counter=0');"))
+			.AddChildTag(HtmlTag("li").AddClass("contextentry").AddClass("real_layer_only").AddContent(Languages::GetText(Languages::TextAddTurntable)).AddAttribute("onClick", "loadPopup('/?cmd=turntableedit&turntable=0');"))
 			));
 
 		connection->Send(ResponseHtmlFull("RailControl", body));

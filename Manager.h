@@ -265,6 +265,9 @@ class Manager
 				case ObjectTypeSignal:
 					return static_cast<DataModel::AccessoryBase*>(GetSignal(accessoryBaseIdentifier.GetObjectID()));
 
+				case ObjectTypeTurntable:
+					return static_cast<DataModel::AccessoryBase*>(GetTurntable(accessoryBaseIdentifier.GetObjectID()));
+
 				default:
 					return nullptr;
 			}
@@ -660,6 +663,42 @@ class Manager
 		bool CounterDelete(const CounterID counterID,
 			std::string& result);
 
+		// turntable
+		DataModel::Turntable* GetTurntable(const TurntableID turntableID) const;
+
+		inline const std::map<TurntableID,DataModel::Turntable*>& TurntableList() const
+		{
+			return turntables;
+		}
+
+		const std::map<std::string,DataModel::Turntable*> TurntableListByName() const;
+
+		bool TurntableSave(TurntableID turntableID,
+			const std::string& name,
+			const DataModel::LayoutItem::LayoutPosition posX,
+			const DataModel::LayoutItem::LayoutPosition posY,
+			const DataModel::LayoutItem::LayoutPosition posZ,
+			const DataModel::LayoutItem::LayoutItemSize size,
+			const ControlID controlID,
+			const Protocol protocol,
+			const Address address,
+			const unsigned char positions,
+			const unsigned short turnDuration,
+			const DataModel::AccessoryPulseDuration duration,
+			std::string& result);
+
+		bool TurntableDelete(const TurntableID turntableID,
+			std::string& result);
+
+		// turns the turntable to the position, waits the turn duration if wait is set and the position changed
+		bool TurntableState(const ControlType controlType,
+			const TurntableID turntableID,
+			const DataModel::AccessoryState position,
+			const bool force = false,
+			const bool wait = false);
+
+		bool TurntableRelease(const TurntableID turntableID);
+
 		// automode
 		bool LocoBaseIntoTrack(Logger::Logger* logger, const DataModel::ObjectIdentifier& locoBaseIdentifier, const TrackID trackID);
 		bool LocoRelease(const LocoID locoID);
@@ -939,6 +978,11 @@ class Manager
 		bool CounterRotate(const CounterID counterID,
 			std::string& result);
 
+		bool TurntablePosition(const TurntableID turntableID,
+			const DataModel::LayoutItem::LayoutPosition posX,
+			const DataModel::LayoutItem::LayoutPosition posY,
+			std::string& result);
+
 		void AccessorySaveAndPublishSettings(const DataModel::Accessory* const accessory);
 		void FeedbackSaveAndPublishSettings(const DataModel::Feedback* const feedback);
 		void RouteSaveAndPublishSettings(const DataModel::Route* const route);
@@ -948,6 +992,8 @@ class Manager
 		void TrackSaveAndPublishSettings(const DataModel::Track* const track);
 		void CounterSaveAndPublishSettings(const DataModel::Counter* const counter);
 		void CounterPublishState(const DataModel::Counter* const counter);
+		void TurntableSaveAndPublishSettings(const DataModel::Turntable* const turntable);
+		void TurntablePublishState(const ControlType controlType, const DataModel::Turntable* const turntable);
 
 		// layout
 		bool CheckPositionFree(const DataModel::LayoutItem::LayoutPosition posX,
@@ -1194,6 +1240,10 @@ class Manager
 		// counter
 		std::map<CounterID,DataModel::Counter*> counters;
 		mutable std::mutex counterMutex;
+
+		// turntable
+		std::map<TurntableID,DataModel::Turntable*> turntables;
+		mutable std::mutex turntableMutex;
 
 		// storage
 		Storage::StorageHandler* storage;

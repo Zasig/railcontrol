@@ -693,6 +693,7 @@ namespace Server { namespace Web
 		objectTypeOptions[ObjectTypeAccessory] = Languages::TextAccessory;
 		objectTypeOptions[ObjectTypeSignal] = Languages::TextSignal;
 		objectTypeOptions[ObjectTypeSwitch] = Languages::TextSwitch;
+		objectTypeOptions[ObjectTypeTurntable] = Languages::TextTurntable;
 		if (relationType.compare("conditions") != 0)
 		{
 			objectTypeOptions[ObjectTypeTrack] = Languages::TextTrack;
@@ -980,6 +981,32 @@ namespace Server { namespace Web
 				countOptions[0] = Languages::Languages::GetText(Languages::Languages::TextIncrement);
 				countOptions[1u] = Languages::Languages::GetText(Languages::Languages::TextDecrement);
 				content.AddChildTag(HtmlTagSelect(name + "_state", countOptions, static_cast<unsigned int>(state)).AddClass("select_relation_state"));
+				return content;
+			}
+
+			case ObjectTypeTurntable:
+			{
+				map<string, Turntable*> turntables = manager.TurntableListByName();
+				map<string, TurntableID> turntableOptions;
+				for (auto& turntable : turntables)
+				{
+					turntableOptions[turntable.first] = turntable.second->GetID();
+				}
+				TurntableID turntableId = objectId;
+				if ((turntableId == TurntableNone) && (turntableOptions.size() > 0))
+				{
+					turntableId = turntableOptions.begin()->second;
+				}
+				content.AddChildTag(HtmlTagSelect(name + "_id", turntableOptions, turntableId).AddClass("select_relation_id"));
+
+				const Turntable* turntable = manager.GetTurntable(turntableId);
+				const unsigned int positions = turntable ? turntable->GetPositions() : Turntable::MaxPositions;
+				map<unsigned int,string> positionOptions;
+				for (unsigned int position = 1; position <= positions; ++position)
+				{
+					positionOptions[position] = Logger::Logger::Format(Languages::GetText(Languages::TextTurntablePosition), position);
+				}
+				content.AddChildTag(HtmlTagSelect(name + "_state", positionOptions, static_cast<unsigned int>(state)).AddClass("select_relation_state"));
 				return content;
 			}
 

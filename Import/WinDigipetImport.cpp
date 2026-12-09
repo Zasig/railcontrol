@@ -28,6 +28,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/Feedback.h"
 #include "DataModel/LocoConfig.h"
 #include "DataModel/Relation.h"
+#include "DataModel/Turntable.h"
 #include "Import/JetDatabase.h"
 #include "Import/WinDigipetImport.h"
 #include "Import/ZipArchive.h"
@@ -421,7 +422,8 @@ namespace Import
 			+ to_string(result.accessoriesCreated) + " accessories, "
 			+ to_string(result.feedbacksCreated) + " feedbacks, "
 			+ to_string(result.tracksCreated) + " tracks, "
-			+ to_string(result.routesCreated) + " routes; "
+			+ to_string(result.routesCreated) + " routes, "
+			+ to_string(result.turntablesCreated) + " turntables; "
 			+ to_string(result.skipped) + " skipped\n";
 		report += "\nPlease check (" + to_string(result.checks.size()) + "):\n";
 		for (auto& check : result.checks)
@@ -544,9 +546,15 @@ namespace Import
 					slipSecondCells[to_string(entry.address1) + "/" + to_string(entry.address2)] = &entry;
 				}
 			}
+			CreateTurntables(entries, options, result);
 			for (auto& entry : entries)
 			{
 				if (entry.address1 <= 0)
+				{
+					continue;
+				}
+				string turntableName;
+				if (entry.type == 'X' && TurntableName(entry.name, turntableName))
 				{
 					continue;
 				}
@@ -640,7 +648,13 @@ namespace Import
 					case 'S': // switchable item: signal or accessory
 					case 'P': // sound
 					case 'U': // monitoring (e.g. automode active)
+					case 'X': // turntable command (e.g. turn by 180 degrees)
+					case 'L': // multi state item
 					{
+						if (entry.type == 'L' && entry.states > 2)
+						{
+							result.checks.push_back("Item " + name + " has " + to_string(entry.states) + " states and was imported as accessory with two states");
+						}
 						if (entry.type == 'S' && IsSignal(entry))
 						{
 							items.push_back({ ObjectTypeSignal, CreateSignal(entry, name, DataModel::SignalTypeSimpleRight, options, result), entry.type, 0, false });
@@ -1822,6 +1836,7 @@ namespace Import
 		const map<string,DataModel::AccessoryConfig> accessories = manager.AccessoryConfigByName();
 		const map<string,DataModel::Feedback*> feedbacks = manager.FeedbackListByName();
 		const map<string,DataModel::Route*> existingRoutes = manager.RouteListByName();
+		const map<string,DataModel::Turntable*> turntables = manager.TurntableListByName();
 		for (auto& route : SplitReversingRoutes(result))
 		{
 			if (existingRoutes.count(route.name))
@@ -1862,6 +1877,25 @@ namespace Import
 						continue;
 					}
 					const CellPosition position(cell.x, cell.y);
+					auto turntableItems = cellItems.find(position);
+					if (turntableItems != cellItems.end())
+					{
+						for (auto& item : turntableItems->second)
+						{
+							if (item.type != ObjectTypeTurntable || !used.insert(item.name).second)
+							{
+								continue;
+							}
+							auto turntable = turntables.find(item.name);
+							if (turntable == turntables.end())
+							{
+								complete = false;
+								continue;
+							}
+							switchStates.push_back(StateOfObject(DataModel::ObjectIdentifier(ObjectTypeTurntable, turntable->second->GetID()),
+								static_cast<DataModel::Relation::Data>(item.drive)));
+						}
+					}
 					auto track = trackCells.find(position);
 					if (track != trackCells.end())
 					{
@@ -2081,6 +2115,90 @@ namespace Import
 		}
 		++result.signalsCreated;
 		return name;
+	}
+
+	bool WinDigipetImport::TurntableName(const string& itemName, string& turntableName)
+	{
+		const string name = Trim(itemName);
+		const size_t dash = name.rfind('-');
+		if (dash == string::npos || dash == 0 || dash + 1 >= name.size() || !isdigit(static_cast<unsigned char>(name[dash - 1])))
+		{
+			return false;
+		}
+		for (size_t i = dash + 1; i < name.size(); ++i)
+		{
+			if (!isdigit(static_cast<unsigned char>(name[i])))
+			{
+				return false;
+			}
+		}
+		turntableName = Trim(name.substr(0, dash));
+		return true;
+	}
+
+	void WinDigipetImport::CreateTurntables(const vector<PlanEntry>& entries, const Options& options, Result& result)
+	{
+		map<string,vector<const PlanEntry*>> connections;
+		for (auto& entry : entries)
+		{
+			string turntableName;
+			if (entry.type == 'X' && entry.address1 > 0 && TurntableName(entry.name, turntableName))
+			{
+				connections[turntableName].push_back(&entry);
+			}
+		}
+		const map<string,DataModel::Turntable*> existing = manager.TurntableListByName();
+		for (auto& turntable : connections)
+		{
+			const string& name = turntable.first;
+			vector<const PlanEntry*>& list = turntable.second;
+			// Win-Digipet switches a connection with address and port: the first connection of an address is red, the second green
+			std::stable_sort(list.begin(), list.end(), [](const PlanEntry* a, const PlanEntry* b) { return a->address1 < b->address1; });
+			const int firstAddress = list.front()->address1;
+			map<int,int> portsOfAddress;
+			map<const PlanEntry*,int> positions;
+			int maxPosition = 1;
+			string positionText;
+			for (auto entry : list)
+			{
+				const int port = portsOfAddress[entry->address1]++;
+				if (port > 1)
+				{
+					result.messages.push_back("Turntable " + name + ": connection " + entry->name + " uses address " + to_string(entry->address1)
+						+ " a third time, not imported");
+					continue;
+				}
+				const int position = (entry->address1 - firstAddress) * 2 + port + 1;
+				positions[entry] = position;
+				maxPosition = std::max(maxPosition, position);
+				positionText += (positionText.empty() ? "" : ", ") + entry->name + " = " + to_string(position);
+			}
+			if (!existing.count(name))
+			{
+				string saveResult;
+				if (!manager.TurntableSave(TurntableNone, name, static_cast<DataModel::LayoutItem::LayoutPosition>(list.front()->x),
+					static_cast<DataModel::LayoutItem::LayoutPosition>(list.front()->y), LayerUndeletable, DataModel::LayoutItem::Width1,
+					options.controlId, accessoryProtocol, static_cast<Address>(firstAddress), static_cast<unsigned char>(maxPosition),
+					DataModel::Turntable::DefaultTurnDuration, DataModel::DefaultAccessoryPulseDuration, saveResult))
+				{
+					result.messages.push_back("Turntable " + name + ": " + saveResult);
+					++result.skipped;
+					continue;
+				}
+				++result.turntablesCreated;
+			}
+			else
+			{
+				result.messages.push_back("Turntable " + name + " skipped: already exists");
+				++result.skipped;
+			}
+			for (auto& position : positions)
+			{
+				cellItems[CellPosition(position.first->x, position.first->y)] = { { ObjectTypeTurntable, name, 'X', position.second, false } };
+			}
+			result.checks.push_back("Turntable " + name + ": address " + to_string(firstAddress) + " is used for position 1, the positions are derived from the addresses of the connections ("
+				+ positionText + "), check them with the turntable decoder");
+		}
 	}
 
 	string WinDigipetImport::CreateAccessory(const PlanEntry& entry, const string& uniqueName, const CellPosition& position, const Options& options, Result& result)

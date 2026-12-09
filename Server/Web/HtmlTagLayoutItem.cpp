@@ -75,6 +75,10 @@ namespace Server { namespace Web
 				identifier = "c_";
 				break;
 
+			case ObjectTypeTurntable:
+				identifier = "tt_";
+				break;
+
 			default:
 				identifier = "unknown_";
 				return;

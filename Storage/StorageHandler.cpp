@@ -329,6 +329,21 @@ namespace Storage
 		}
 	}
 
+	void StorageHandler::AllTurntables(Manager* manager, std::map<TurntableID,DataModel::Turntable*>& turntables)
+	{
+		vector<string> serializedObjects;
+		sqlite.ObjectsOfType(ObjectTypeTurntable, serializedObjects);
+		for (auto& serializedObject : serializedObjects)
+		{
+			DataModel::Turntable* turntable = new DataModel::Turntable(manager, serializedObject);
+			if (!turntable)
+			{
+				continue;
+			}
+			turntables[turntable->GetID()] = turntable;
+		}
+	}
+
 	void StorageHandler::SaveRelations(const vector<DataModel::Relation*> relations)
 	{
 		for (auto relation : relations)

@@ -94,13 +94,15 @@ class Sim:
     def feedback(self, fid, on):
         self.get(cmd='feedbackstate', feedback=fid, state='occupied' if on else 'free')
 
-    def place(self, nr_locos, seed):
+    def place(self, nr_locos, seed, first_tracks=()):
         lay = self.layout
         rnd = random.Random(seed)
         locos = sorted(lay.locos)
         rnd.shuffle(locos)
         placed = []
-        for loco, track in zip(locos, lay.blocks()):
+        tracks = [lay.track_by_name[name] for name in first_tracks]
+        tracks += [t for t in lay.blocks() if t not in tracks]
+        for loco, track in zip(locos, tracks):
             route = next(r for r in lay.auto.values() if int(r['fromTrack']) == track)
             orientation = 'true' if route.get('fromorientation') == '1' else 'false'
             self.get(cmd='tracksetloco', track=track, loco=loco)
@@ -160,11 +162,11 @@ class Sim:
                 text = text[:pos] + '\0' * len(name) + text[pos + len(name):]
         return [rid for _, rid in sorted(found)]
 
-    def run(self, nr_locos, duration, seed, stall_s=60):
+    def run(self, nr_locos, duration, seed, first_tracks=(), stall_s=60):
         lay = self.layout
         log = open(self.logfile, encoding='utf-8', errors='replace')
         log.seek(0, 2)
-        placed = self.place(nr_locos, seed)
+        placed = self.place(nr_locos, seed, first_tracks)
         loco_names = {name for name, _ in placed}
         self.queues = {name: collections.deque() for name in loco_names}
         last = dict.fromkeys(loco_names)
@@ -232,11 +234,16 @@ def main():
     ap.add_argument('--duration', type=int, default=300, help='seconds')
     ap.add_argument('--step', type=float, default=1.0, help='seconds between feedback events')
     ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--place', action='append', default=[], metavar='TRACK',
+                    help='place a loco on this track first (repeatable)')
     args = ap.parse_args()
     sim = Sim(args)
     if not sim.layout.auto:
         sys.exit('no automode routes in the database')
-    sim.run(args.locos, args.duration, args.seed)
+    unknown = [t for t in args.place if t not in sim.layout.track_by_name]
+    if unknown:
+        sys.exit('unknown tracks: ' + ', '.join(unknown))
+    sim.run(args.locos, args.duration, args.seed, args.place)
 
 
 if __name__ == '__main__':

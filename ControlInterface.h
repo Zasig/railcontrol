@@ -41,6 +41,7 @@ namespace DataModel
 	class Route;
 	class Switch;
 	class Track;
+	class Turntable;
 }
 
 namespace Hardware
@@ -385,6 +386,22 @@ class ControlInterface
 		}
 
 		virtual void CounterState(__attribute__((unused)) const DataModel::Counter* const counter)
+		{
+		}
+
+		virtual void TurntableDelete(__attribute__((unused)) const TurntableID turntableID,
+			__attribute__((unused)) const std::string& name)
+		{
+		}
+
+		virtual void TurntableSettings(__attribute__((unused)) const TurntableID turntableID,
+			__attribute__((unused)) const std::string& name,
+			__attribute__((unused)) const DataModel::LayoutItem::LayoutPosition posz)
+		{
+		}
+
+		virtual void TurntableState(__attribute__((unused)) const ControlType controlType,
+			__attribute__((unused)) const DataModel::Turntable* const turntable)
 		{
 		}
 

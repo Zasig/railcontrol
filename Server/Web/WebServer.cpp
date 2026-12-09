@@ -35,6 +35,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/LocoConfig.h"
 #include "DataModel/LocoFunctions.h"
 #include "DataModel/ObjectIdentifier.h"
+#include "DataModel/Turntable.h"
 #include "Hardware/Protocols/DecoderDataMfx.h"
 #include "Languages.h"
 #include "RailControl.h"
@@ -609,6 +610,26 @@ namespace Server { namespace Web
 	{
 		const string command("counterstate;counter=" + to_string(counter->GetID()) + ";count=" + to_string(counter->GetCounter()));
 		AddUpdate(command, Languages::TextCounterUpdated, counter->GetName());
+	}
+
+	void WebServer::TurntableSettings(const TurntableID turntableID,
+		const std::string& name,
+		const DataModel::LayoutItem::LayoutPosition posZ)
+	{
+		const string command("turntablesettings;turntable=" + to_string(turntableID) + ";layer=" + to_string(posZ));
+		AddUpdate(command, Languages::TextTurntableUpdated, name);
+	}
+
+	void WebServer::TurntableDelete(const TurntableID turntableID, const std::string& name)
+	{
+		const string command("turntabledelete;turntable=" + to_string(turntableID));
+		AddUpdate(command, Languages::TextTurntableDeleted, name);
+	}
+
+	void WebServer::TurntableState(__attribute__((unused)) const ControlType controlType, const DataModel::Turntable* const turntable)
+	{
+		const string command("turntablesettings;turntable=" + to_string(turntable->GetID()) + ";layer=" + to_string(turntable->GetPosZ()));
+		AddUpdate(command, Languages::TextTurntableTurnedTo, turntable->GetName(), static_cast<unsigned int>(turntable->GetAccessoryState()));
 	}
 
 	void WebServer::LocoBaseRelease(const ObjectIdentifier& locoIdentifier,

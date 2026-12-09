@@ -110,6 +110,13 @@ namespace Storage
 
 			void AllCounters(std::map<CounterID,DataModel::Counter*>& counters);
 
+			void AllTurntables(Manager* manager, std::map<TurntableID,DataModel::Turntable*>& turntables);
+
+			inline void DeleteTurntable(TurntableID turntableID)
+			{
+				sqlite.DeleteObject(ObjectTypeTurntable, turntableID);
+			}
+
 			inline void DeleteCounter(CounterID counterID)
 			{
 				sqlite.DeleteObject(ObjectTypeCounter, counterID);
