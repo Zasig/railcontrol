@@ -64,6 +64,8 @@ namespace Import
 				unsigned int tracksCreated = 0;
 				unsigned int routesCreated = 0;
 				unsigned int turntablesCreated = 0;
+				unsigned int journeysCreated = 0;
+				unsigned int macrosCreated = 0;
 				unsigned int skipped = 0;
 				std::vector<std::string> messages; // items not imported and errors
 				std::vector<std::string> checks; // assumptions of the import that should be checked by the user
@@ -157,6 +159,7 @@ namespace Import
 
 			struct RouteData
 			{
+				int id; // Win-Digipet route ID
 				std::string name;
 				int startContact;
 				int destinationContact;
@@ -182,6 +185,11 @@ namespace Import
 			void CreateTrack(const PlannedTrack& track, Result& result);
 			void LoadRoutes(const ZipArchive& zip, Result& result);
 			void ImportRoutes(Result& result);
+			// Win-Digipet Zugfahrten (route sequences) as journeys, needs the imported routes
+			void ImportJourneys(const ZipArchive& zip, Result& result);
+			// Win-Digipet Makros as macros
+			void ImportMacros(const ZipArchive& zip, Result& result);
+			LocoID MacroLoco(const int reference) const;
 			// recorded cells of the route, cells with a contact of the route and the gaps between them
 			std::set<CellPosition> RouteCells(const RouteData& route) const;
 			const PlannedTrack* RouteBlock(const int contact, const std::set<CellPosition>& routeCells) const;
@@ -240,5 +248,9 @@ namespace Import
 			std::map<CellPosition,size_t> trackCells; // cell -> index in plannedTracks
 			std::vector<RouteData> routes;
 			std::map<int,std::string> feedbackTracks; // contact drawn on several tracks -> the track linked to its feedback
+			// Win-Digipet route ID -> names and destination contacts of the RailControl routes (a split route has two)
+			std::map<int,std::vector<std::pair<std::string,int>>> importedRoutes;
+			std::map<int,std::string> locoNamesById; // Win-Digipet loco ID -> RailControl loco name
+			std::map<int,std::string> locoNamesByAddress; // digital address -> RailControl loco name
 	};
 }

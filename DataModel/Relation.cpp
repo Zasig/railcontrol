@@ -105,19 +105,28 @@ namespace DataModel
 
 			case ObjectTypeLoco:
 			{
-				const DataModel::LocoFunctionIcon icon = static_cast<DataModel::LocoFunctionIcon>(ObjectID2());
-				if (data > DataModel::LocoFunctionStateOn)
+				// in a route the function is set on the loco of the route,
+				// in a macro the relation addresses the loco itself and the data holds function and state
+				const bool isMacroStep = (type == RelationTypeMacroStep);
+				const ObjectIdentifier loco = isMacroStep ? object2 : locoBaseIdentifier;
+				const DataModel::LocoFunctionIcon icon = static_cast<DataModel::LocoFunctionIcon>(isMacroStep ? (data >> Macro::LocoFunctionShift) : ObjectID2());
+				const Data state = isMacroStep ? (data & Macro::LocoStateMask) : data;
+				if (state > DataModel::LocoFunctionStateOn)
 				{
-					manager->LocoBaseFunctionState(ControlTypeInternal, locoBaseIdentifier, icon, DataModel::LocoFunctionStateOn);
-					Utils::Utils::SleepForMilliseconds(static_cast<unsigned int>(data) * 100);
-					manager->LocoBaseFunctionState(ControlTypeInternal, locoBaseIdentifier, icon, DataModel::LocoFunctionStateOff);
+					manager->LocoBaseFunctionState(ControlTypeInternal, loco, icon, DataModel::LocoFunctionStateOn);
+					Utils::Utils::SleepForMilliseconds(static_cast<unsigned int>(state) * 100);
+					manager->LocoBaseFunctionState(ControlTypeInternal, loco, icon, DataModel::LocoFunctionStateOff);
 				}
 				else
 				{
-					manager->LocoBaseFunctionState(ControlTypeInternal, locoBaseIdentifier, icon, static_cast<DataModel::LocoFunctionState>(data));
+					manager->LocoBaseFunctionState(ControlTypeInternal, loco, icon, static_cast<DataModel::LocoFunctionState>(state));
 				}
 				return true;
 			}
+
+			case ObjectTypeMacro:
+				// a macro runs in its own thread, the route does not wait for it
+				return manager->MacroExecute(ObjectID2());
 
 			case ObjectTypePause:
 				Utils::Utils::SleepForMilliseconds(static_cast<unsigned int>(data) * 100);
@@ -187,6 +196,7 @@ namespace DataModel
 			case ObjectTypePause:
 			case ObjectTypeMultipleUnit: // abused for loco orientation
 			case ObjectTypeBooster:
+			case ObjectTypeMacro:
 				return true;
 
 			case ObjectTypeCounter:
@@ -237,6 +247,7 @@ namespace DataModel
 			case ObjectTypePause:
 			case ObjectTypeMultipleUnit: // abused for loco orientation
 			case ObjectTypeBooster:
+			case ObjectTypeMacro:
 				return true;
 
 			case ObjectTypeCounter:

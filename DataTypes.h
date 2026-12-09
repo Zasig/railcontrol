@@ -80,6 +80,14 @@ typedef ObjectID CounterID;
 // turntable
 typedef ObjectID TurntableID;
 
+// macro
+typedef ObjectID MacroID;
+static const MacroID MacroNone = 0;
+
+// journey (sequence of route stages)
+typedef ObjectID JourneyID;
+static const JourneyID JourneyNone = 0;
+
 static const Address AddressNone = 0;
 static const Address AddressDefault = 3;
 static const LocoID LocoNone = 0;
@@ -272,7 +280,9 @@ enum ObjectType : uint8_t
 	ObjectTypeMultipleUnit = 13,
 	ObjectTypeBooster = 14,
 	ObjectTypeCounter = 15,
-	ObjectTypeTurntable = 16
+	ObjectTypeTurntable = 16,
+	ObjectTypeMacro = 17,
+	ObjectTypeJourney = 18
 };
 
 enum Orientation : uint8_t

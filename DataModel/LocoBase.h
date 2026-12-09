@@ -20,6 +20,7 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -27,6 +28,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataTypes.h"
 #include "Logger/Logger.h"
 #include "DataModel/HardwareHandle.h"
+#include "DataModel/Journey.h"
 #include "DataModel/LocoFunctions.h"
 #include "DataModel/Object.h"
 #include "DataModel/Relation.h"
@@ -98,7 +100,13 @@ namespace DataModel
 				followUpRoute(RouteAuto),
 				matchKey(""),
 				image(),
-				cs2image()
+				cs2image(),
+				journeyID(JourneyNone),
+				journeyStage(0),
+				journeyAfter(Journey::AfterStop),
+				journeyFromTrack(TrackNone),
+				journeyStopTrack(TrackNone),
+				journeyStopTime(0)
 			{
 				logger = Logger::Logger::GetLogger(GetName());
 			}
@@ -138,6 +146,14 @@ namespace DataModel
 			bool GoToManualMode();
 
 			void AddTimeTable(const Route* route, const RouteID followUpRoute);
+
+			// the loco has to stand on the start track of the journey and must not run
+			bool StartJourney(const Journey& journey, const Journey::After after);
+
+			inline JourneyID GetJourney() const
+			{
+				return journeyID;
+			}
 
 			bool SetTrack(const TrackID trackID);
 
@@ -367,6 +383,11 @@ namespace DataModel
 
 			DataModel::Route* SearchDestination(const DataModel::Track* const oldToTrack, const bool allowLocoTurn);
 
+			// reserves a route of the current journey stage, nullptr if none is free
+			DataModel::Route* SearchJourneyDestination(const DataModel::Track* const track, const bool allowLocoTurn);
+
+			void EndJourney();
+
 			bool ReserveRoute(const Track* const track, const bool allowLocoTurn, Route* const route);
 
 			bool ExecuteRoute(const Track* const track, const bool allowLocoTurn, Route* const route);
@@ -463,6 +484,16 @@ namespace DataModel
 			std::string matchKey;
 			std::string image;
 			std::string cs2image;
+			// journey: copied when started, changes of the journey do not affect a running journey
+			JourneyID journeyID;
+			std::string journeyName;
+			std::vector<Journey::Stage> journeyStages;
+			std::map<TrackID,Pause> journeyStops;
+			size_t journeyStage;
+			Journey::After journeyAfter;
+			TrackID journeyFromTrack;
+			TrackID journeyStopTrack;
+			Pause journeyStopTime;
 
 			LocoFunctions functions;
 

@@ -292,6 +292,12 @@ namespace DataModel
 			case ObjectTypeTurntable:
 				return "turntable";
 
+			case ObjectTypeMacro:
+				return "macro";
+
+			case ObjectTypeJourney:
+				return "journey";
+
 			default:
 				return "object";
 		}

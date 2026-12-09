@@ -344,6 +344,53 @@ namespace Storage
 		}
 	}
 
+	void StorageHandler::AllMacros(Manager* manager, std::map<MacroID,DataModel::Macro*>& macros)
+	{
+		vector<string> serializedObjects;
+		sqlite.ObjectsOfType(ObjectTypeMacro, serializedObjects);
+		for (auto& serializedObject : serializedObjects)
+		{
+			DataModel::Macro* macro = new DataModel::Macro(manager, serializedObject);
+			if (!macro)
+			{
+				continue;
+			}
+			const MacroID macroID = macro->GetID();
+			macro->AssignSteps(RelationsFrom(DataModel::Relation::RelationTypeMacroStep, macroID));
+			macros[macroID] = macro;
+		}
+	}
+
+	void StorageHandler::Save(const DataModel::Macro& macro)
+	{
+		const MacroID macroID = macro.GetID();
+		sqlite.SaveObject(ObjectTypeMacro, macroID, macro.GetName(), macro.Serialize());
+		sqlite.DeleteRelationsFrom(DataModel::Relation::RelationTypeMacroStep, macroID);
+		SaveRelations(macro.GetSteps());
+	}
+
+	void StorageHandler::DeleteMacro(MacroID macroID)
+	{
+		sqlite.DeleteRelationsFrom(DataModel::Relation::RelationTypeMacroStep, macroID);
+		sqlite.DeleteRelationsTo(ObjectTypeMacro, macroID);
+		sqlite.DeleteObject(ObjectTypeMacro, macroID);
+	}
+
+	void StorageHandler::AllJourneys(std::map<JourneyID,DataModel::Journey*>& journeys)
+	{
+		vector<string> serializedObjects;
+		sqlite.ObjectsOfType(ObjectTypeJourney, serializedObjects);
+		for (auto& serializedObject : serializedObjects)
+		{
+			DataModel::Journey* journey = new DataModel::Journey(serializedObject);
+			if (!journey)
+			{
+				continue;
+			}
+			journeys[journey->GetID()] = journey;
+		}
+	}
+
 	void StorageHandler::SaveRelations(const vector<DataModel::Relation*> relations)
 	{
 		for (auto relation : relations)

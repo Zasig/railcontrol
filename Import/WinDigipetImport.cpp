@@ -26,7 +26,9 @@ along with RailControl; see the file LICENCE. If not see
 #include <set>
 
 #include "DataModel/Feedback.h"
+#include "DataModel/Journey.h"
 #include "DataModel/LocoConfig.h"
+#include "DataModel/Macro.h"
 #include "DataModel/Relation.h"
 #include "DataModel/Turntable.h"
 #include "Import/JetDatabase.h"
@@ -308,6 +310,10 @@ namespace Import
 		{
 			ImportPlan(zip, options, result);
 		}
+		ImportMacros(zip, result);
+		importedRoutes.clear();
+		locoNamesById.clear();
+		locoNamesByAddress.clear();
 		lastReport = Report(result);
 		return true;
 	}
@@ -357,6 +363,8 @@ namespace Import
 				name += " (" + table.Get(row, "ID") + ")";
 			}
 			usedNames.insert(name);
+			locoNamesById[table.GetInt(row, "ID")] = name;
+			locoNamesByAddress[address] = name;
 			if (manager.GetLocoByName(name).GetType() != LocoTypeNone)
 			{
 				result.messages.push_back("Loco " + name + " skipped: already exists");
@@ -423,7 +431,9 @@ namespace Import
 			+ to_string(result.feedbacksCreated) + " feedbacks, "
 			+ to_string(result.tracksCreated) + " tracks, "
 			+ to_string(result.routesCreated) + " routes, "
-			+ to_string(result.turntablesCreated) + " turntables; "
+			+ to_string(result.turntablesCreated) + " turntables, "
+			+ to_string(result.journeysCreated) + " journeys, "
+			+ to_string(result.macrosCreated) + " macros; "
 			+ to_string(result.skipped) + " skipped\n";
 		report += "\nPlease check (" + to_string(result.checks.size()) + "):\n";
 		for (auto& check : result.checks)
@@ -763,6 +773,7 @@ namespace Import
 		if (options.routes)
 		{
 			ImportRoutes(result);
+			ImportJourneys(zip, result);
 		}
 		grid.clear();
 		connections.clear();
@@ -1371,6 +1382,7 @@ namespace Import
 		for (size_t row = 0; row < table.rows.size(); ++row)
 		{
 			RouteData route;
+			route.id = table.GetInt(row, "ID");
 			string idText = Trim(table.Get(row, "IDText"));
 			string description = Trim(table.Get(row, "Beschreibung"));
 			// '<' and '>' are used by Win-Digipet as separator between start and destination
@@ -1837,8 +1849,10 @@ namespace Import
 		const map<string,DataModel::Feedback*> feedbacks = manager.FeedbackListByName();
 		const map<string,DataModel::Route*> existingRoutes = manager.RouteListByName();
 		const map<string,DataModel::Turntable*> turntables = manager.TurntableListByName();
+		importedRoutes.clear();
 		for (auto& route : SplitReversingRoutes(result))
 		{
+			importedRoutes[route.id].push_back(std::make_pair(route.name, route.destinationContact));
 			if (existingRoutes.count(route.name))
 			{
 				++result.skipped;
@@ -2049,6 +2063,284 @@ namespace Import
 			if (!complete)
 			{
 				result.messages.push_back("Route " + route.name + ": not all switches and signals found");
+			}
+		}
+	}
+
+	void WinDigipetImport::ImportJourneys(const ZipArchive& zip, Result& result)
+	{
+		if (!zip.Find("WDZUGFAHRTEN.MDB"))
+		{
+			return;
+		}
+		string data;
+		string error;
+		JetDatabase database;
+		JetTable table;
+		if (!zip.Extract("WDZUGFAHRTEN.MDB", data, error) || !database.Open(data, error) || !database.ReadTable("Zugfahrten", table, error))
+		{
+			result.messages.push_back("WDZUGFAHRTEN.MDB: " + error);
+			return;
+		}
+		const map<string,DataModel::Route*> routeList = manager.RouteListByName();
+		const map<string,DataModel::Journey*> existingJourneys = manager.JourneyListByName();
+		for (size_t row = 0; row < table.rows.size(); ++row)
+		{
+			const string text = Trim(table.Get(row, "ZF_Text"));
+			const string description = Trim(table.Get(row, "ZF_Beschreibung"));
+			string name = description.empty() ? text : text + " " + description;
+			if (name.empty())
+			{
+				name = "Journey " + table.Get(row, "ZF_ID");
+			}
+			if (existingJourneys.count(name))
+			{
+				++result.skipped;
+				continue;
+			}
+			// ZF_Fahrten: stages separated by '@', alternative routes of a stage by '/', each "text #route ID"
+			vector<DataModel::Journey::Stage> stages;
+			map<RouteID,int> destinationContacts;
+			string missing;
+			for (auto& stageText : Split(table.Get(row, "ZF_Fahrten"), '@'))
+			{
+				// a split route is driven as consecutive stages
+				vector<DataModel::Journey::Stage> parts;
+				for (auto& alternative : Split(stageText, '/'))
+				{
+					const size_t hash = alternative.find('#');
+					if (hash == string::npos || Trim(alternative.substr(hash + 1)).empty())
+					{
+						continue;
+					}
+					const int wdpRoute = ToInt(Trim(alternative.substr(hash + 1)));
+					auto imported = importedRoutes.find(wdpRoute);
+					if (imported == importedRoutes.end())
+					{
+						missing += (missing.empty() ? "" : ", ") + Trim(alternative.substr(0, hash));
+						continue;
+					}
+					vector<RouteID> routeIds;
+					for (auto& part : imported->second)
+					{
+						auto route = routeList.find(part.first);
+						if (route == routeList.end())
+						{
+							break;
+						}
+						routeIds.push_back(route->second->GetID());
+						destinationContacts[route->second->GetID()] = part.second;
+					}
+					if (routeIds.size() != imported->second.size())
+					{
+						missing += (missing.empty() ? "" : ", ") + Trim(alternative.substr(0, hash));
+						continue;
+					}
+					if (parts.empty())
+					{
+						parts.resize(routeIds.size());
+					}
+					if (parts.size() != routeIds.size())
+					{
+						missing += (missing.empty() ? "" : ", ") + Trim(alternative.substr(0, hash));
+						continue;
+					}
+					for (size_t part = 0; part < routeIds.size(); ++part)
+					{
+						parts[part].push_back(routeIds[part]);
+					}
+				}
+				for (auto& part : parts)
+				{
+					stages.push_back(part);
+				}
+			}
+			if (stages.empty())
+			{
+				result.messages.push_back("Journey " + name + " skipped: no imported route");
+				++result.skipped;
+				continue;
+			}
+			if (!missing.empty())
+			{
+				result.messages.push_back("Journey " + name + ": routes not found: " + missing);
+			}
+			const DataModel::Route* firstRoute = manager.GetRoute(stages.front().front());
+			const DataModel::Route* lastRoute = manager.GetRoute(stages.back().front());
+			const TrackID fromTrack = firstRoute ? firstRoute->GetFromTrack() : TrackNone;
+			const TrackID toTrack = lastRoute ? lastRoute->GetToTrack() : TrackNone;
+
+			// ZF_ZHalt: stops separated by '$', each contact~?~?~?~stop time in seconds~...
+			map<TrackID,Pause> stops;
+			for (auto& stopText : Split(table.Get(row, "ZF_ZHalt"), '$'))
+			{
+				const vector<string> fields = Split(stopText, '~');
+				if (fields.size() < 5 || ToInt(fields[0]) <= 0)
+				{
+					continue;
+				}
+				const int contact = ToInt(fields[0]);
+				const int time = std::min(std::max(ToInt(fields[4]), 0), 255);
+				TrackID stopTrack = TrackNone;
+				for (auto& destination : destinationContacts)
+				{
+					if (destination.second != contact)
+					{
+						continue;
+					}
+					const DataModel::Route* route = manager.GetRoute(destination.first);
+					if (route)
+					{
+						stopTrack = route->GetToTrack();
+						break;
+					}
+				}
+				if (stopTrack == TrackNone)
+				{
+					result.messages.push_back("Journey " + name + ": stop at contact RM " + to_string(contact) + " not found");
+					continue;
+				}
+				stops[stopTrack] = static_cast<Pause>(time);
+			}
+
+			string saveResult;
+			if (!manager.JourneySave(JourneyNone, name, fromTrack, toTrack, stages, stops, saveResult))
+			{
+				result.messages.push_back("Journey " + name + ": " + saveResult);
+				++result.skipped;
+				continue;
+			}
+			++result.journeysCreated;
+			if (!stops.empty())
+			{
+				result.checks.push_back("Journey " + name + ": stop times are taken as seconds");
+			}
+		}
+	}
+
+	LocoID WinDigipetImport::MacroLoco(const int reference) const
+	{
+		// Win-Digipet macros reference a loco, try the loco ID first, then the digital address
+		auto name = locoNamesById.find(reference);
+		if (name == locoNamesById.end())
+		{
+			name = locoNamesByAddress.find(reference);
+			if (name == locoNamesByAddress.end())
+			{
+				return LocoNone;
+			}
+		}
+		const DataModel::LocoConfig loco = manager.GetLocoByName(name->second);
+		return loco.GetType() == LocoTypeLoco ? loco.GetLocoID() : LocoNone;
+	}
+
+	void WinDigipetImport::ImportMacros(const ZipArchive& zip, Result& result)
+	{
+		if (!zip.Find("WDPROFILE.MDB"))
+		{
+			return;
+		}
+		string data;
+		string error;
+		JetDatabase database;
+		JetTable table;
+		if (!zip.Extract("WDPROFILE.MDB", data, error) || !database.Open(data, error) || !database.ReadTable("Makro_DB", table, error))
+		{
+			result.messages.push_back("WDPROFILE.MDB: " + error);
+			return;
+		}
+		const map<string,DataModel::Macro*> existingMacros = manager.MacroListByName();
+		for (size_t row = 0; row < table.rows.size(); ++row)
+		{
+			const string name = Trim(table.Get(row, "Profil_Text"));
+			const string events = Trim(table.Get(row, "Profil_Events"));
+			// "!Neues Makro !" is the template of Win-Digipet, "*" a placeholder
+			if (name.empty() || name == "*" || name == "!Neues Makro !" || events.empty())
+			{
+				continue;
+			}
+			if (existingMacros.count(name))
+			{
+				++result.skipped;
+				continue;
+			}
+			// Profil_Events: events separated by '@', fields by '|': time ("---->02.0"), ..., loco functions ("012+15/078-15/")
+			vector<DataModel::Relation*> steps;
+			Priority priority = 1;
+			int lastTime = 0; // 0.1 s
+			string unknownLocos;
+			bool unknownEvents = false;
+			for (auto& event : Split(events, '@'))
+			{
+				const vector<string> fields = Split(event, '|');
+				if (fields.size() < 6)
+				{
+					continue;
+				}
+				string timeText = fields[0];
+				timeText.erase(0, timeText.find_first_not_of("->"));
+				const int time = static_cast<int>(std::atof(timeText.c_str()) * 10 + 0.5);
+				if (time > lastTime)
+				{
+					steps.push_back(new DataModel::Relation(&manager,
+						DataModel::ObjectIdentifier(ObjectTypeMacro, MacroNone),
+						DataModel::ObjectIdentifier(ObjectTypePause, ObjectNone),
+						DataModel::Relation::RelationTypeMacroStep,
+						priority++,
+						static_cast<DataModel::Relation::Data>(std::min(time - lastTime, 0xFFFF))));
+					lastTime = time;
+				}
+				for (auto& function : Split(fields[5], '/'))
+				{
+					const size_t sign = function.find_first_of("+-");
+					if (sign == string::npos || sign == 0)
+					{
+						continue;
+					}
+					const int reference = ToInt(function.substr(0, sign));
+					const int number = ToInt(function.substr(sign + 1));
+					const LocoID locoId = MacroLoco(reference);
+					if (locoId == LocoNone || number < 0 || number > 31)
+					{
+						unknownLocos += (unknownLocos.empty() ? "" : ", ") + function.substr(0, sign);
+						continue;
+					}
+					steps.push_back(new DataModel::Relation(&manager,
+						DataModel::ObjectIdentifier(ObjectTypeMacro, MacroNone),
+						DataModel::ObjectIdentifier(ObjectTypeLoco, locoId),
+						DataModel::Relation::RelationTypeMacroStep,
+						priority++,
+						DataModel::Macro::LocoStepData(static_cast<ObjectID>(number),
+							function[sign] == '+' ? DataModel::LocoFunctionStateOn : DataModel::LocoFunctionStateOff)));
+				}
+				for (size_t field = 1; field < fields.size(); ++field)
+				{
+					if (field == 1 || field == 4 || field == 5 || field == 12)
+					{
+						continue;
+					}
+					if (!Trim(fields[field]).empty())
+					{
+						unknownEvents = true;
+					}
+				}
+			}
+			string saveResult;
+			if (!manager.MacroSave(MacroNone, name, steps, saveResult))
+			{
+				result.messages.push_back("Macro " + name + ": " + saveResult);
+				++result.skipped;
+				continue;
+			}
+			++result.macrosCreated;
+			if (!unknownLocos.empty())
+			{
+				result.checks.push_back("Macro " + name + ": loco references " + unknownLocos
+					+ " match neither a Win-Digipet loco ID nor a digital address, add the loco functions manually");
+			}
+			if (unknownEvents)
+			{
+				result.checks.push_back("Macro " + name + ": only pauses and loco functions are imported, check the other events");
 			}
 		}
 	}

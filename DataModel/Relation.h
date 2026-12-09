@@ -50,6 +50,7 @@ namespace DataModel
 				RelationTypeRouteConditions   = (ObjectTypeRoute << 3) + 2,
 				RelationTypeClusterTrack      = (ObjectTypeCluster << 3),
 				RelationTypeMultipleUnitLoco  = (ObjectTypeMultipleUnit << 3),
+				RelationTypeMacroStep         = (ObjectTypeMacro << 3),
 			};
 
 			typedef unsigned short Data;

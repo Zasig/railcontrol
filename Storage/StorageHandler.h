@@ -117,6 +117,15 @@ namespace Storage
 				sqlite.DeleteObject(ObjectTypeTurntable, turntableID);
 			}
 
+			void AllMacros(Manager* manager, std::map<MacroID,DataModel::Macro*>& macros);
+			void DeleteMacro(MacroID macroID);
+			void AllJourneys(std::map<JourneyID,DataModel::Journey*>& journeys);
+
+			inline void DeleteJourney(JourneyID journeyID)
+			{
+				sqlite.DeleteObject(ObjectTypeJourney, journeyID);
+			}
+
 			inline void DeleteCounter(CounterID counterID)
 			{
 				sqlite.DeleteObject(ObjectTypeCounter, counterID);
@@ -132,6 +141,7 @@ namespace Storage
 			void Save(const DataModel::MultipleUnit& multipleUnit);
 			void Save(const DataModel::Cluster& cluster);
 			void Save(const DataModel::Track& track);
+			void Save(const DataModel::Macro& macro);
 
 			template<class T> void Save(const T& t)
 			{
