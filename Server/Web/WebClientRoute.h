@@ -55,13 +55,14 @@ namespace Server { namespace Web
 			void HandleRelationSwitchStates(const std::map<std::string,std::string>& arguments);
 			void HandleFeedbacksOfTrack(const std::map<std::string,std::string>& arguments);
 
-		private:
+			// relation types: atlock, atunlock, conditions, macro
 			HtmlTag HtmlTagRelation(const std::string& atlock,
 				const Priority priority,
 				const ObjectType objectType = ObjectTypeSwitch,
 				const ObjectID objectId = ObjectNone,
 				const DataModel::Relation::Data = DataModel::Relation::DefaultData);
 
+		private:
 			HtmlTag HtmlTagRelationObject(const std::string& atlock,
 				const std::string& priorityString,
 				const ObjectType objectType,

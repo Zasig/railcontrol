@@ -38,3 +38,5 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/Text.h"
 #include "DataModel/Track.h"
 #include "DataModel/Turntable.h"
+#include "DataModel/Macro.h"
+#include "DataModel/Journey.h"

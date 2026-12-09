@@ -176,6 +176,15 @@ namespace Server { namespace Web
 			AddOnClickMenuEntry(route->GetName() + " & " + Languages::GetText(Languages::TextAutomode), cmd + "automode');", "track_start_loco");
 		}
 
+		for (auto& journey : manager.JourneysOfTrack(track->GetID()))
+		{
+			const std::string cmd = "fireRequestAndForget('/?cmd=locostartjourney&track=" + trackId + "&journey=" + std::to_string(journey.second) + "&after=";
+			const std::string journeyName = std::string(Languages::GetText(Languages::TextJourney)) + " " + journey.first + " & ";
+			AddOnClickMenuEntry(journeyName + Languages::GetText(Languages::TextStop), cmd + "stop');", "track_start_loco");
+			AddOnClickMenuEntry(journeyName + Languages::GetText(Languages::TextAutomode), cmd + "automode');", "track_start_loco");
+			AddOnClickMenuEntry(journeyName + Languages::GetText(Languages::TextRepeat), cmd + "repeat');", "track_start_loco");
+		}
+
 		AddOnClickMenuEntry(Languages::TextStopLoco, "fireRequestAndForget('/?cmd=trackstoploco&" + urlMainIdentifier + "');", "track_stop_loco");
 
 		AddContextMenuEntry(Languages::TextReleaseTrack, "fireRequestAndForget('/?cmd=trackrelease&" + urlMainIdentifier + "');", "track_release");

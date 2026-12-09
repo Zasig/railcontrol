@@ -640,7 +640,15 @@ namespace Server { namespace Web
 			}
 			else if (cmd.compare("relationadd") == 0)
 			{
-				route.HandleRelationAdd(arguments);
+				const string relationType = Utils::Utils::GetStringMapEntry(arguments, "type");
+				if (relationType.compare("jstage") == 0 || relationType.compare("jstop") == 0)
+				{
+					journey.HandleRowAdd(arguments);
+				}
+				else
+				{
+					route.HandleRelationAdd(arguments);
+				}
 			}
 			else if (cmd.compare("relationobject") == 0)
 			{
@@ -759,6 +767,54 @@ namespace Server { namespace Web
 			else if (cmd.compare("clusterdelete") == 0)
 			{
 				cluster.HandleClusterDelete(arguments);
+			}
+			else if (cmd.compare("macrolist") == 0)
+			{
+				macro.HandleMacroList();
+			}
+			else if (cmd.compare("macroedit") == 0)
+			{
+				macro.HandleMacroEdit(arguments);
+			}
+			else if (cmd.compare("macrosave") == 0)
+			{
+				macro.HandleMacroSave(arguments);
+			}
+			else if (cmd.compare("macroaskdelete") == 0)
+			{
+				macro.HandleMacroAskDelete(arguments);
+			}
+			else if (cmd.compare("macrodelete") == 0)
+			{
+				macro.HandleMacroDelete(arguments);
+			}
+			else if (cmd.compare("macroexecute") == 0)
+			{
+				macro.HandleMacroExecute(arguments);
+			}
+			else if (cmd.compare("journeylist") == 0)
+			{
+				journey.HandleJourneyList();
+			}
+			else if (cmd.compare("journeyedit") == 0)
+			{
+				journey.HandleJourneyEdit(arguments);
+			}
+			else if (cmd.compare("journeysave") == 0)
+			{
+				journey.HandleJourneySave(arguments);
+			}
+			else if (cmd.compare("journeyaskdelete") == 0)
+			{
+				journey.HandleJourneyAskDelete(arguments);
+			}
+			else if (cmd.compare("journeydelete") == 0)
+			{
+				journey.HandleJourneyDelete(arguments);
+			}
+			else if (cmd.compare("locostartjourney") == 0)
+			{
+				journey.HandleLocoStartJourney(arguments);
 			}
 			else if (cmd.compare("turntablelist") == 0)
 			{
@@ -4501,6 +4557,8 @@ namespace Server { namespace Web
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"5,34 15,1\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"31,34 21,1\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"18,34 18,30\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"18,24 18,20\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"18,14 18,10\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/><polyline points=\"18,4 18,1\" stroke=\"black\" stroke-width=\"1\" fill=\"none\"/></svg>", "routelist", Languages::TextEditRoutes));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><text x=\"4\" y=\"22\" fill=\"black\" font-size=\"15\">1 2</text></svg>", "counterlist", Languages::TextEditCounters));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><circle cx=\"18\" cy=\"18\" r=\"15\" stroke=\"black\" fill=\"none\"/><rect x=\"5\" y=\"15\" width=\"26\" height=\"6\" fill=\"black\"/></svg>", "turntablelist", Languages::TextEditTurntables));
+		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"12,8 28,18 12,28\" fill=\"black\"/><rect x=\"5\" y=\"8\" width=\"4\" height=\"20\" fill=\"black\"/></svg>", "macrolist", Languages::TextEditMacros));
+		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><circle cx=\"7\" cy=\"18\" r=\"4\" fill=\"black\"/><circle cx=\"29\" cy=\"18\" r=\"4\" fill=\"black\"/><polyline points=\"11,18 18,10 18,26 25,18\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/></svg>", "journeylist", Languages::TextEditJourneys));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><text x=\"4\" y=\"22\" fill=\"black\" font-size=\"15\">Text</text></svg>", "textlist", Languages::TextEditTexts));
 		menu.AddChildTag(menuConfig);
 

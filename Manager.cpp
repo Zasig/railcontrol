@@ -214,6 +214,18 @@ Manager::Manager(Config& config)
 		logger->Info(Languages::TextLoadedTurntable, turntable.second->GetID(), turntable.second->GetName());
 	}
 
+	storage->AllMacros(this, macros);
+	for (auto& macro : macros)
+	{
+		logger->Info(Languages::TextLoadedMacro, macro.second->GetID(), macro.second->GetName());
+	}
+
+	storage->AllJourneys(journeys);
+	for (auto& journey : journeys)
+	{
+		logger->Info(Languages::TextLoadedJourney, journey.second->GetID(), journey.second->GetName());
+	}
+
 	storage->AllLocos(locos);
 	for (auto& loco : locos)
 	{
@@ -328,6 +340,8 @@ Manager::~Manager()
 		DeleteAllMapEntries(multipleUnits, multipleUnitMutex);
 		DeleteAllMapEntries(locos, locoMutex);
 		DeleteAllMapEntries(counters, counterMutex);
+		DeleteAllMapEntries(journeys, journeyMutex);
+		DeleteAllMapEntries(macros, macroMutex);
 		DeleteAllMapEntries(turntables, turntableMutex);
 		DeleteAllMapEntries(routes, routeMutex);
 		DeleteAllMapEntries(clusters, clusterMutex);
@@ -4823,6 +4837,306 @@ bool Manager::TurntableDelete(const TurntableID turntableID,
 	}
 
 	delete turntable;
+	return true;
+}
+
+/***************************
+* Macro                    *
+***************************/
+
+Macro* Manager::GetMacro(const MacroID macroID) const
+{
+	std::lock_guard<std::mutex> guard(macroMutex);
+	if (macros.count(macroID) != 1)
+	{
+		return nullptr;
+	}
+	return macros.at(macroID);
+}
+
+const map<string,DataModel::Macro*> Manager::MacroListByName() const
+{
+	map<string,DataModel::Macro*> out;
+	std::lock_guard<std::mutex> guard(macroMutex);
+	for (auto& macro : macros)
+	{
+		out[macro.second->GetName()] = macro.second;
+	}
+	return out;
+}
+
+bool Manager::MacroSave(MacroID macroID,
+	const string& name,
+	const vector<Relation*>& steps,
+	string& result)
+{
+	Macro* macro = GetMacro(macroID);
+	if (!macro)
+	{
+		macro = CreateAndAddObject(macros, macroMutex);
+	}
+
+	if (!macro)
+	{
+		result = Languages::GetText(Languages::TextUnableToAddMacro);
+		for (auto step : steps)
+		{
+			delete step;
+		}
+		return false;
+	}
+
+	// if we have a new object we have to update macroID
+	macroID = macro->GetID();
+	for (auto step : steps)
+	{
+		step->ObjectID1(macroID);
+	}
+
+	if (!macro->AssignSteps(steps))
+	{
+		result = Logger::Logger::Format(Languages::GetText(Languages::TextMacroIsRunning), macro->GetName());
+		for (auto step : steps)
+		{
+			delete step;
+		}
+		return false;
+	}
+
+	macro->SetName(CheckObjectName(macros, macroMutex, macroID, name.size() == 0 ? Languages::GetText(Languages::TextMacro) : name));
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->Save(*macro);
+	}
+	return true;
+}
+
+bool Manager::MacroDelete(const MacroID macroID,
+	string& result)
+{
+	Macro* macro = nullptr;
+	{
+		std::lock_guard<std::mutex> guard(macroMutex);
+		if (macroID == MacroNone || macros.count(macroID) != 1)
+		{
+			result = Languages::GetText(Languages::TextMacroDoesNotExist);
+			return false;
+		}
+
+		macro = macros.at(macroID);
+		if (macro->IsRunning())
+		{
+			result = Logger::Logger::Format(Languages::GetText(Languages::TextMacroIsRunning), macro->GetName());
+			return false;
+		}
+
+		const ObjectIdentifier macroIdentifier(ObjectTypeMacro, macroID);
+		for (auto& other : macros)
+		{
+			if (other.first != macroID && other.second->UsesObject(macroIdentifier))
+			{
+				result = Logger::Logger::Format(Languages::GetText(Languages::TextObjectIsUsedByMacro), macro->GetName(), other.second->GetName());
+				return false;
+			}
+		}
+
+		if (ObjectIsPartOfRoute(macroIdentifier, macro, result))
+		{
+			return false;
+		}
+
+		macros.erase(macroID);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->DeleteMacro(macroID);
+	}
+
+	delete macro;
+	return true;
+}
+
+bool Manager::MacroExecute(const MacroID macroID)
+{
+	Macro* macro = nullptr;
+	{
+		std::lock_guard<std::mutex> guard(macroMutex);
+		if (macros.count(macroID) != 1)
+		{
+			logger->Warning(Languages::TextMacroDoesNotExist);
+			return false;
+		}
+		macro = macros.at(macroID);
+		// mark as running before the thread starts, a running macro is not deleted
+		macro->Begin();
+	}
+	logger->Info(Languages::TextMacroExecuted, macro->GetName());
+	std::thread([this, macro]()
+		{
+			Utils::Utils::SetThreadName("Macro");
+			macro->ExecuteBegun(logger);
+		}).detach();
+	return true;
+}
+
+/***************************
+* Journey                  *
+***************************/
+
+Journey* Manager::GetJourney(const JourneyID journeyID) const
+{
+	std::lock_guard<std::mutex> guard(journeyMutex);
+	if (journeys.count(journeyID) != 1)
+	{
+		return nullptr;
+	}
+	return journeys.at(journeyID);
+}
+
+const map<string,DataModel::Journey*> Manager::JourneyListByName() const
+{
+	map<string,DataModel::Journey*> out;
+	std::lock_guard<std::mutex> guard(journeyMutex);
+	for (auto& journey : journeys)
+	{
+		out[journey.second->GetName()] = journey.second;
+	}
+	return out;
+}
+
+const map<string,JourneyID> Manager::JourneysOfTrack(const TrackID trackID) const
+{
+	map<string,JourneyID> out;
+	std::lock_guard<std::mutex> guard(journeyMutex);
+	for (auto& journey : journeys)
+	{
+		if (journey.second->GetFromTrack() == trackID)
+		{
+			out[journey.second->GetName()] = journey.first;
+		}
+	}
+	return out;
+}
+
+bool Manager::JourneySave(JourneyID journeyID,
+	const string& name,
+	const TrackID fromTrack,
+	const TrackID toTrack,
+	const vector<Journey::Stage>& stages,
+	const map<TrackID,Pause>& stops,
+	string& result)
+{
+	Journey* journey = GetJourney(journeyID);
+	if (!journey)
+	{
+		journey = CreateAndAddObject(journeys, journeyMutex);
+	}
+
+	if (!journey)
+	{
+		result = Languages::GetText(Languages::TextUnableToAddJourney);
+		return false;
+	}
+
+	journeyID = journey->GetID();
+	{
+		const string checkedName = CheckObjectName(journeys, journeyMutex, journeyID, name.size() == 0 ? Languages::GetText(Languages::TextJourney) : name);
+		std::lock_guard<std::mutex> guard(journeyMutex);
+		journey->SetName(checkedName);
+		journey->SetFromTrack(fromTrack);
+		journey->SetToTrack(toTrack);
+		journey->SetStages(stages);
+		journey->SetStops(stops);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->Save(*journey);
+	}
+	return true;
+}
+
+bool Manager::JourneyDelete(const JourneyID journeyID,
+	string& result)
+{
+	Journey* journey = nullptr;
+	{
+		std::lock_guard<std::mutex> guard(journeyMutex);
+		if (journeyID == JourneyNone || journeys.count(journeyID) != 1)
+		{
+			result = Languages::GetText(Languages::TextJourneyDoesNotExist);
+			return false;
+		}
+		journey = journeys.at(journeyID);
+		journeys.erase(journeyID);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->DeleteJourney(journeyID);
+	}
+
+	// locos driving the journey have a copy of it
+	delete journey;
+	return true;
+}
+
+bool Manager::LocoBaseStartJourney(const TrackID trackID,
+	const JourneyID journeyID,
+	const Journey::After after,
+	string& result)
+{
+	const ObjectIdentifier locoBaseIdentifier = GetLocoBaseIdentifierOfTrack(trackID);
+	bool started = false;
+	{
+		std::lock_guard<std::mutex> journeyGuard(journeyMutex);
+		if (journeys.count(journeyID) != 1)
+		{
+			result = Languages::GetText(Languages::TextJourneyDoesNotExist);
+			return false;
+		}
+		const Journey* journey = journeys.at(journeyID);
+		if (journey->GetFromTrack() != trackID)
+		{
+			result = Logger::Logger::Format(Languages::GetText(Languages::TextJourneyDoesNotStartHere), journey->GetName());
+			return false;
+		}
+
+		switch (locoBaseIdentifier.GetObjectType())
+		{
+			case ObjectTypeLoco:
+			{
+				std::lock_guard<std::mutex> guard(locoMutex);
+				Loco* loco = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+				started = loco && loco->StartJourney(*journey, after);
+				break;
+			}
+
+			case ObjectTypeMultipleUnit:
+			{
+				std::lock_guard<std::mutex> guard(multipleUnitMutex);
+				MultipleUnit* multipleUnit = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+				started = multipleUnit && multipleUnit->StartJourney(*journey, after);
+				break;
+			}
+
+			default:
+				break;
+		}
+
+		if (!started)
+		{
+			result = Logger::Logger::Format(Languages::GetText(Languages::TextJourneyNotStarted), journey->GetName());
+			return false;
+		}
+	}
+	TrackStartLocoBase(trackID);
 	return true;
 }
 

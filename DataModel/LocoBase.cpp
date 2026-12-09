@@ -318,6 +318,8 @@ namespace DataModel
 					{
 						case LocoStateOff:
 							// automode is turned off, terminate thread
+							EndJourney();
+							journeyStopTrack = TrackNone;
 							logger->Info(Languages::TextIsNowInManualMode);
 							state = LocoStateTerminated;
 							requestManualMode = false;
@@ -422,6 +424,19 @@ namespace DataModel
 
 	Route* LocoBase::GetNextDestination(const Track* const track, const bool allowLocoTurn)
 	{
+		if (timeTableQueue.IsEmpty() && journeyID != JourneyNone)
+		{
+			const Route* route = SearchJourneyDestination(track, allowLocoTurn);
+			if (!route)
+			{
+				return nullptr;
+			}
+			// after the last stage the loco stops or continues in automode
+			const bool stopAfterRoute = (journeyID == JourneyNone) && (journeyAfter == Journey::AfterStop);
+			AddTimeTable(route, stopAfterRoute ? RouteStop : RouteAuto);
+			return GetDestinationFromTimeTable(track, allowLocoTurn);
+		}
+
 		if (timeTableQueue.IsEmpty())
 		{
 			if (followUpRoute == RouteStop)
@@ -459,6 +474,18 @@ namespace DataModel
 			return;
 		}
 
+		if (journeyStopTrack != TrackNone && trackFrom && trackFrom->GetID() == journeyStopTrack)
+		{
+			// stop of the journey: wait (counted down once per second in automode)
+			journeyStopTrack = TrackNone;
+			wait = journeyStopTime;
+			logger->Info(Languages::TextJourneyStops, trackFrom->GetName(), static_cast<unsigned int>(journeyStopTime));
+			if (wait > 0)
+			{
+				return;
+			}
+		}
+
 		Route* route = GetNextDestination(trackFrom, true);
 		if (!route)
 		{
@@ -469,6 +496,11 @@ namespace DataModel
 
 	void LocoBase::GetTimetableDestinationSecond()
 	{
+		if (journeyStopTrack != TrackNone && trackFirst && trackFirst->GetID() == journeyStopTrack)
+		{
+			// the train has to stop on the next track, do not reserve a route behind it
+			return;
+		}
 		Route* route = GetNextDestination(trackFirst, false);
 		if (!route)
 		{
@@ -660,6 +692,108 @@ namespace DataModel
 			}
 		}
 		logger->Debug(Languages::TextNoValidRouteFound, GetName());
+		return nullptr;
+	}
+
+	bool LocoBase::StartJourney(const Journey& journey, const Journey::After after)
+	{
+		std::lock_guard<std::mutex> Guard(stateMutex);
+		if (!trackFrom || trackFrom->GetID() != journey.GetFromTrack() || routeFirst || !timeTableQueue.IsEmpty())
+		{
+			return false;
+		}
+		if (journey.GetStages().empty())
+		{
+			return false;
+		}
+		journeyID = journey.GetID();
+		journeyName = journey.GetName();
+		journeyStages = journey.GetStages();
+		journeyStops = journey.GetStops();
+		journeyStage = 0;
+		journeyAfter = after;
+		journeyFromTrack = journey.GetFromTrack();
+		journeyStopTrack = TrackNone;
+		journeyStopTime = 0;
+		requestManualMode = false;
+		logger->Info(Languages::TextJourneyStarted, journeyName);
+		return true;
+	}
+
+	void LocoBase::EndJourney()
+	{
+		journeyID = JourneyNone;
+		journeyStages.clear();
+		journeyStops.clear();
+		journeyStage = 0;
+	}
+
+	Route* LocoBase::SearchJourneyDestination(const Track* const track, const bool allowLocoTurn)
+	{
+		if (manager->Booster() == BoosterStateStop || !track)
+		{
+			return nullptr;
+		}
+		if (journeyStage >= journeyStages.size())
+		{
+			EndJourney();
+			return nullptr;
+		}
+
+		const Journey::Stage& stage = journeyStages[journeyStage];
+		bool stageStartsHere = false;
+		for (auto routeID : stage)
+		{
+			const Route* route = manager->GetRoute(routeID);
+			if (route && route->GetFromTrack() == track->GetID())
+			{
+				stageStartsHere = true;
+				break;
+			}
+		}
+		if (!stageStartsHere)
+		{
+			logger->Warning(Languages::TextJourneyNoRouteFromTrack, journeyName, track->GetName());
+			EndJourney();
+			RequestManualMode();
+			return nullptr;
+		}
+
+		// the valid routes are sorted by the route selection of the automode, only routes of the stage are used
+		vector<Route*> validRoutes;
+		track->GetValidRoutes(logger, this, allowLocoTurn, validRoutes);
+		for (auto route : validRoutes)
+		{
+			if (std::find(stage.begin(), stage.end(), route->GetID()) == stage.end())
+			{
+				continue;
+			}
+			if (!ReserveRoute(track, allowLocoTurn, route))
+			{
+				continue;
+			}
+
+			const TrackID toTrack = route->GetToTrack();
+			if (journeyStops.count(toTrack))
+			{
+				journeyStopTrack = toTrack;
+				journeyStopTime = journeyStops.at(toTrack);
+			}
+			++journeyStage;
+			if (journeyStage >= journeyStages.size())
+			{
+				if (journeyAfter == Journey::AfterRepeat && toTrack == journeyFromTrack)
+				{
+					journeyStage = 0;
+				}
+				else
+				{
+					logger->Info(Languages::TextJourneyLastStage, journeyName);
+					EndJourney();
+				}
+			}
+			return route;
+		}
 		return nullptr;
 	}
 

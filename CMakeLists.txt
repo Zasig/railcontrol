@@ -88,7 +88,11 @@ DataModel/LocoBase.cpp
 DataModel/LocoBase.h
 DataModel/LocoConfig.h
 DataModel/LocoFunctions.cpp
+DataModel/Journey.cpp
+DataModel/Macro.cpp
 DataModel/LocoFunctions.h
+DataModel/Journey.h
+DataModel/Macro.h
 DataModel/MultipleUnit.cpp
 DataModel/MultipleUnit.h
 DataModel/Object.cpp
@@ -306,7 +310,11 @@ Server/Web/WebClientText.h
 Server/Web/WebClientTrack.cpp
 Server/Web/WebClientTrack.h
 Server/Web/WebClientTurntable.cpp
+Server/Web/WebClientJourney.cpp
+Server/Web/WebClientMacro.cpp
 Server/Web/WebClientTurntable.h
+Server/Web/WebClientJourney.h
+Server/Web/WebClientMacro.h
 Server/Web/WebServer.cpp
 Server/Web/WebServer.h
 Server/Z21/Z21Client.cpp

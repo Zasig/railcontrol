@@ -699,6 +699,48 @@ class Manager
 
 		bool TurntableRelease(const TurntableID turntableID);
 
+		// macro
+		DataModel::Macro* GetMacro(const MacroID macroID) const;
+
+		const std::map<std::string,DataModel::Macro*> MacroListByName() const;
+
+		// takes ownership of the steps
+		bool MacroSave(MacroID macroID,
+			const std::string& name,
+			const std::vector<DataModel::Relation*>& steps,
+			std::string& result);
+
+		bool MacroDelete(const MacroID macroID,
+			std::string& result);
+
+		// starts the macro in its own thread
+		bool MacroExecute(const MacroID macroID);
+
+		// journey
+		DataModel::Journey* GetJourney(const JourneyID journeyID) const;
+
+		const std::map<std::string,DataModel::Journey*> JourneyListByName() const;
+
+		// journeys that start on the track
+		const std::map<std::string,JourneyID> JourneysOfTrack(const TrackID trackID) const;
+
+		bool JourneySave(JourneyID journeyID,
+			const std::string& name,
+			const TrackID fromTrack,
+			const TrackID toTrack,
+			const std::vector<DataModel::Journey::Stage>& stages,
+			const std::map<TrackID,Pause>& stops,
+			std::string& result);
+
+		bool JourneyDelete(const JourneyID journeyID,
+			std::string& result);
+
+		// the loco on the track drives the journey, automode is started if the loco is in manual mode
+		bool LocoBaseStartJourney(const TrackID trackID,
+			const JourneyID journeyID,
+			const DataModel::Journey::After after,
+			std::string& result);
+
 		// automode
 		bool LocoBaseIntoTrack(Logger::Logger* logger, const DataModel::ObjectIdentifier& locoBaseIdentifier, const TrackID trackID);
 		bool LocoRelease(const LocoID locoID);
@@ -1244,6 +1286,14 @@ class Manager
 		// turntable
 		std::map<TurntableID,DataModel::Turntable*> turntables;
 		mutable std::mutex turntableMutex;
+
+		// macro
+		std::map<MacroID,DataModel::Macro*> macros;
+		mutable std::mutex macroMutex;
+
+		// journey
+		std::map<JourneyID,DataModel::Journey*> journeys;
+		mutable std::mutex journeyMutex;
 
 		// storage
 		Storage::StorageHandler* storage;
