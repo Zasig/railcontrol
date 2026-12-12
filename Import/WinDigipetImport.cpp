@@ -1900,7 +1900,9 @@ namespace Import
 				event.contact = ToInt(fields[0].substr(0, separator));
 				const string time = fields[0].substr(separator + 1);
 				event.distance = !time.empty() && time.back() == 'd';
-				event.delay = static_cast<Delay>(std::min(std::max(std::atof(time.c_str()) * 10 + 0.5, 0.0), 65535.0));
+				// RailControl has no distances: a distance in cm is converted to the time at an assumed speed
+				const double seconds = event.distance ? std::atof(time.c_str()) / AssumedSpeedCmPerSecond : std::atof(time.c_str());
+				event.delay = static_cast<Delay>(std::min(std::max(seconds * 10 + 0.5, 0.0), 65535.0));
 				event.action = Trim(fields[1]);
 				event.fields = fields;
 				profile.push_back(event);
@@ -2142,7 +2144,7 @@ namespace Import
 					const string feedbackName = "RM " + to_string(event.contact);
 					auto eventFeedback = feedbacks.find(feedbackName);
 					const FeedbackID eventFeedbackId = eventFeedback == feedbacks.end() ? FeedbackNone : eventFeedback->second->GetID();
-					const Delay eventDelay = event.distance ? 0 : event.delay;
+					const Delay eventDelay = event.delay;
 					if (event.action == "STOP")
 					{
 						if (!stopSet && eventFeedbackId != FeedbackNone)
@@ -2621,11 +2623,25 @@ namespace Import
 
 			auto startContact = routeStartContacts.find(wdpProfile.routeId);
 			vector<DataModel::Profile::Event> events;
-			map<unsigned int,bool> functionStates;
+			set<unsigned int> functionsOn; // functions of the last snapshot
 			string notImported;
 			bool distance = false;
 			unsigned int macroNumber = 0;
-			for (auto& wdpEvent : wdpProfile.events)
+			// Win-Digipet does not keep the events of one contact in time order ("0016>060.0d" before "0016>01.0"),
+			// the snapshots of the loco functions need the time order
+			vector<ProfileEvent> wdpEvents = wdpProfile.events;
+			for (size_t first = 0; first < wdpEvents.size(); )
+			{
+				size_t last = first + 1;
+				while (last < wdpEvents.size() && wdpEvents[last].contact == wdpEvents[first].contact)
+				{
+					++last;
+				}
+				std::stable_sort(wdpEvents.begin() + first, wdpEvents.begin() + last,
+					[](const ProfileEvent& a, const ProfileEvent& b) { return a.delay < b.delay; });
+				first = last;
+			}
+			for (auto& wdpEvent : wdpEvents)
 			{
 				const string contactText = "RM " + to_string(wdpEvent.contact);
 				DataModel::Profile::Event event;
@@ -2643,7 +2659,7 @@ namespace Import
 					}
 					event.feedback = feedback->second->GetID();
 				}
-				event.delay = wdpEvent.distance ? 0 : wdpEvent.delay;
+				event.delay = wdpEvent.delay;
 				distance |= wdpEvent.distance;
 				const string& action = wdpEvent.action;
 
@@ -2692,29 +2708,46 @@ namespace Import
 					notImported += (notImported.empty() ? "" : ", ") + contactText + " " + action;
 				}
 
-				// functions of the driving loco: "f2" (assumed: lower case on, upper case off), only changes are imported
-				for (size_t field = 2; field < wdpEvent.fields.size(); ++field)
+				// functions of the driving loco: events of loco profiles hold a snapshot, field 3 is "F+" or "F-" and
+				// field 3 + n is "f<n>" while function n is on and empty while it is off. The first snapshot switches
+				// the listed functions on, later snapshots switch the changed functions on or off.
+				if (wdpEvent.fields.size() > 3 && (wdpEvent.fields[3] == "F+" || wdpEvent.fields[3] == "F-"))
 				{
-					const string functionText = Trim(wdpEvent.fields[field]);
-					if (!IsFunctionField(functionText))
+					set<unsigned int> functionsNow;
+					for (size_t field = 4; field < wdpEvent.fields.size(); ++field)
 					{
-						continue;
+						const string functionText = Trim(wdpEvent.fields[field]);
+						if (IsFunctionField(functionText) && functionText[0] == 'f')
+						{
+							functionsNow.insert(static_cast<unsigned int>(ToInt(functionText.substr(1))));
+						}
 					}
-					const unsigned int number = static_cast<unsigned int>(ToInt(functionText.substr(1)));
-					const bool on = functionText[0] == 'f';
-					auto state = functionStates.find(number);
-					if (state != functionStates.end() && state->second == on)
+					vector<std::pair<unsigned int,bool>> changes;
+					for (auto number : functionsOn)
 					{
-						continue;
+						if (!functionsNow.count(number))
+						{
+							changes.push_back(std::make_pair(number, false));
+						}
 					}
-					functionStates[number] = on;
-					DataModel::Profile::Event functionEvent = event;
-					functionEvent.action = DataModel::Profile::ActionFunction;
-					functionEvent.value = number;
-					functionEvent.value2 = on ? 1 : 0;
-					functionEvent.file.clear();
-					events.push_back(functionEvent);
-					functionsImported = true;
+					for (auto number : functionsNow)
+					{
+						if (!functionsOn.count(number))
+						{
+							changes.push_back(std::make_pair(number, true));
+						}
+					}
+					functionsOn = functionsNow;
+					for (auto& change : changes)
+					{
+						DataModel::Profile::Event functionEvent = event;
+						functionEvent.action = DataModel::Profile::ActionFunction;
+						functionEvent.value = change.first;
+						functionEvent.value2 = change.second ? 1 : 0;
+						functionEvent.file.clear();
+						events.push_back(functionEvent);
+						functionsImported = true;
+					}
 				}
 
 				// functions of other locos (coaches with function decoders): "012+15/078+15/" in field 5 of basic profiles
@@ -2775,12 +2808,13 @@ namespace Import
 			}
 			if (distance)
 			{
-				result.checks.push_back(profileText + ": delays given as distance are imported without delay");
+				result.checks.push_back(profileText + ": delays given as distance are converted to time at "
+					+ to_string(static_cast<int>(AssumedSpeedCmPerSecond)) + " cm/s, check them");
 			}
 		}
 		if (functionsImported)
 		{
-			result.checks.push_back("Driving profiles: loco functions are imported as \"f<n>\" = on and \"F<n>\" = off and only when they change, check the loco functions of the profiles");
+			result.checks.push_back("Driving profiles: each event of Win-Digipet lists the loco functions that are on, the import switches a function on when it is listed and off when it is no longer listed, check the loco functions of the profiles");
 		}
 	}
 

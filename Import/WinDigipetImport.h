@@ -261,11 +261,13 @@ namespace Import
 			std::map<int,std::string> feedbackTracks; // contact drawn on several tracks -> the track linked to its feedback
 			// Win-Digipet route ID -> names and destination contacts of the RailControl routes (a split route has two)
 			std::map<int,std::vector<std::pair<std::string,int>>> importedRoutes;
+			// speed to convert distances of driving profiles into delays, about 60 km/h in H0
+			static constexpr double AssumedSpeedCmPerSecond = 20.0;
 			struct ProfileEvent
 			{
 				int contact;
 				Delay delay; // 0.1 s after the contact
-				bool distance; // the delay is given as distance, not imported
+				bool distance; // the delay is given as distance and converted with AssumedSpeedCmPerSecond
 				std::string action; // Vnnn (speed), STOP, OHNE_V (no speed change), << >> (change direction), SWITCH
 				std::vector<std::string> fields; // all fields of the event
 			};
