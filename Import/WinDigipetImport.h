@@ -67,6 +67,7 @@ namespace Import
 				unsigned int turntablesCreated = 0;
 				unsigned int journeysCreated = 0;
 				unsigned int macrosCreated = 0;
+				unsigned int profilesCreated = 0;
 				unsigned int skipped = 0;
 				std::vector<std::string> messages; // items not imported and errors
 				std::vector<std::string> checks; // assumptions of the import that should be checked by the user
@@ -189,8 +190,12 @@ namespace Import
 			void CreateTrack(const PlannedTrack& track, Result& result);
 			void LoadRoutes(const ZipArchive& zip, Result& result);
 			void ImportRoutes(Result& result);
-			// Win-Digipet driving profiles (Fahrprofile), only the basic profile of a route is used
+			// Win-Digipet driving profiles (Fahrprofile), the basic profile of a route sets the speeds and feedbacks of the route
 			void LoadProfiles(const ZipArchive& zip, Result& result);
+			// all Win-Digipet driving profiles as driving profiles, needs the imported routes, locos and macros
+			void ImportProfiles(Result& result);
+			// loco functions of a macro or profile event ("012+15/078-15/") as macro steps
+			void MacroLocoSteps(const std::string& field, std::vector<DataModel::Relation*>& steps, Priority& priority, std::string& unknownLocos) const;
 			// Win-Digipet Zugfahrten (route sequences) as journeys, needs the imported routes
 			void ImportJourneys(const ZipArchive& zip, Result& result);
 			// Win-Digipet Makros as macros
@@ -262,7 +267,18 @@ namespace Import
 				Delay delay; // 0.1 s after the contact
 				bool distance; // the delay is given as distance, not imported
 				std::string action; // Vnnn (speed), STOP, OHNE_V (no speed change), << >> (change direction), SWITCH
+				std::vector<std::string> fields; // all fields of the event
 			};
+			struct WdpProfile
+			{
+				std::string name;
+				int routeId;
+				int locoId; // 0 basic profile, -1 loco pattern, else the Win-Digipet loco ID
+				std::string locoText; // loco pattern ("Güter*")
+				std::vector<ProfileEvent> events;
+			};
+			std::vector<WdpProfile> wdpProfiles;
+			std::map<int,int> routeStartContacts; // Win-Digipet route ID -> start contact
 			std::map<int,std::vector<ProfileEvent>> routeProfiles; // Win-Digipet route ID -> events of the basic profile
 			std::map<int,std::string> locoNamesById; // Win-Digipet loco ID -> RailControl loco name
 			std::map<int,std::string> locoNamesByAddress; // digital address -> RailControl loco name

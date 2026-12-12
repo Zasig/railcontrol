@@ -31,6 +31,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/Journey.h"
 #include "DataModel/LocoFunctions.h"
 #include "DataModel/Object.h"
+#include "DataModel/Profile.h"
 #include "DataModel/Relation.h"
 #include "DataModel/Route.h"
 #include "Utils/ThreadSafeQueue.h"
@@ -106,7 +107,10 @@ namespace DataModel
 				journeyAfter(Journey::AfterStop),
 				journeyFromTrack(TrackNone),
 				journeyStopTrack(TrackNone),
-				journeyStopTime(0)
+				journeyStopTime(0),
+				profileRouteFirst(RouteNone),
+				profileRouteSecond(RouteNone),
+				profileNextSpeed(MinSpeed)
 			{
 				logger = Logger::Logger::GetLogger(GetName());
 			}
@@ -347,6 +351,13 @@ namespace DataModel
 
 			LocoBase& operator=(const Hardware::LocoCacheEntry& loco);
 
+			// driving profile, used by Manager::LocoBaseProfileEvent under locoMutex/multipleUnitMutex
+			// the speed of a speed event, while the next route is reserved not slower than its speed
+			Speed ProfileSpeed(const Profile::Event& event, const RouteID routeID) const;
+
+			// true while the loco drives the route in automode
+			bool IsProfileRouteActive(const RouteID routeID) const;
+
 		protected:
 			Manager* manager;
 
@@ -397,6 +408,21 @@ namespace DataModel
 			void FeedbackIdStopReached();
 
 			void ShiftRoute();
+
+			// driving profile: the events of the best matching profile of the route
+			std::vector<Profile::Event> GetProfileEvents(const Route* const route) const;
+
+			// executes the events of the route at the feedback (FeedbackNone: start of the route),
+			// returns true and sets newSpeed if an undelayed speed event is found
+			bool ExecuteProfileEvents(const std::vector<Profile::Event>& events,
+				const RouteID routeID,
+				const FeedbackID feedbackID,
+				Speed& newSpeed);
+
+			// executes the event after its delay in its own thread if the loco still drives the route
+			void ExecuteProfileEventDelayed(const Profile::Event& event, const RouteID routeID);
+
+			static bool HasProfileStartSpeed(const std::vector<Profile::Event>& events);
 
 			void ForceManualMode();
 
@@ -494,6 +520,13 @@ namespace DataModel
 			TrackID journeyFromTrack;
 			TrackID journeyStopTrack;
 			Pause journeyStopTime;
+			// driving profile: events of routeFirst and routeSecond, copied when the route is reserved
+			mutable std::mutex profileMutex;
+			std::vector<Profile::Event> profileEventsFirst;
+			std::vector<Profile::Event> profileEventsSecond;
+			RouteID profileRouteFirst;
+			RouteID profileRouteSecond;
+			Speed profileNextSpeed;
 
 			LocoFunctions functions;
 

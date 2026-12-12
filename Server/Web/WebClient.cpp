@@ -78,6 +78,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/WebClientStatic.h"
 #include "Server/Web/WebServer.h"
 #include "Utils/Integer.h"
+#include "Utils/Sound.h"
 #include "Utils/Utils.h"
 #include "Version.h"
 
@@ -645,6 +646,10 @@ namespace Server { namespace Web
 				{
 					journey.HandleRowAdd(arguments);
 				}
+				else if (relationType.compare("pevent") == 0)
+				{
+					profile.HandleRowAdd(arguments);
+				}
 				else
 				{
 					route.HandleRelationAdd(arguments);
@@ -811,6 +816,30 @@ namespace Server { namespace Web
 			else if (cmd.compare("journeydelete") == 0)
 			{
 				journey.HandleJourneyDelete(arguments);
+			}
+			else if (cmd.compare("profilelist") == 0)
+			{
+				profile.HandleProfileList();
+			}
+			else if (cmd.compare("profileedit") == 0)
+			{
+				profile.HandleProfileEdit(arguments);
+			}
+			else if (cmd.compare("profilesave") == 0)
+			{
+				profile.HandleProfileSave(arguments);
+			}
+			else if (cmd.compare("profileaskdelete") == 0)
+			{
+				profile.HandleProfileAskDelete(arguments);
+			}
+			else if (cmd.compare("profiledelete") == 0)
+			{
+				profile.HandleProfileDelete(arguments);
+			}
+			else if (cmd.compare("soundtest") == 0)
+			{
+				profile.HandleSoundTest(arguments);
 			}
 			else if (cmd.compare("locostartjourney") == 0)
 			{
@@ -3674,6 +3703,7 @@ namespace Server { namespace Web
 		tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("feedback", Languages::TextFeedback));
 		tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("accessory", Languages::TextAccessory));
 		tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("automode", Languages::TextAutomode));
+		tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("sound", Languages::TextSound));
 		content.AddChildTag(tabMenu);
 
 		HtmlTag formContent("form");
@@ -3718,6 +3748,21 @@ namespace Server { namespace Web
 		automodeContent.AddChildTag(WebClientStatic::HtmlTagNrOfTracksToReserve(nrOfTracksToReserve));
 		formContent.AddChildTag(automodeContent);
 
+		std::map<string,string> soundDevices;
+		soundDevices[Utils::Sound::DeviceNone] = Languages::GetText(Languages::TextNone);
+		for (auto& device : Utils::Sound::Devices())
+		{
+			soundDevices[device.first] = device.second;
+		}
+		HtmlTag soundContent("div");
+		soundContent.AddId("tab_sound");
+		soundContent.AddClass("tab_content");
+		soundContent.AddClass("hidden");
+		soundContent.AddChildTag(HtmlTagSelectWithLabel("sounddevice", Languages::TextSoundDevice, soundDevices, manager.GetSoundDevice()));
+		soundContent.AddChildTag(HtmlTagInputTextWithLabel("sounddirectory", Languages::TextSoundDirectory, manager.GetSoundDirectory()));
+		soundContent.AddChildTag(HtmlTag("p").AddContent(Languages::TextSoundHint));
+		formContent.AddChildTag(soundContent);
+
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(formContent));
 		content.AddChildTag(HtmlTagButtonCancel());
 		content.AddChildTag(HtmlTagButtonOK());
@@ -3744,6 +3789,11 @@ namespace Server { namespace Web
 			selectRouteApproach,
 			nrOfTracksToReserve,
 			logLevel);
+		if (arguments.count("sounddevice") > 0)
+		{
+			manager.SoundSettingsSave(Utils::Utils::GetStringMapEntry(arguments, "sounddevice"),
+				Utils::Utils::GetStringMapEntry(arguments, "sounddirectory"));
+		}
 		ReplyResponse(ResponseInfo, Languages::TextSettingsSaved);
 	}
 
@@ -4559,6 +4609,7 @@ namespace Server { namespace Web
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><circle cx=\"18\" cy=\"18\" r=\"15\" stroke=\"black\" fill=\"none\"/><rect x=\"5\" y=\"15\" width=\"26\" height=\"6\" fill=\"black\"/></svg>", "turntablelist", Languages::TextEditTurntables));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"12,8 28,18 12,28\" fill=\"black\"/><rect x=\"5\" y=\"8\" width=\"4\" height=\"20\" fill=\"black\"/></svg>", "macrolist", Languages::TextEditMacros));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><circle cx=\"7\" cy=\"18\" r=\"4\" fill=\"black\"/><circle cx=\"29\" cy=\"18\" r=\"4\" fill=\"black\"/><polyline points=\"11,18 18,10 18,26 25,18\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/></svg>", "journeylist", Languages::TextEditJourneys));
+		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"1,30 8,30 14,12 24,12 30,24 35,24\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/><polyline points=\"1,34 35,34\" stroke=\"black\" stroke-width=\"1\"/><circle cx=\"14\" cy=\"12\" r=\"2\" fill=\"black\"/><circle cx=\"24\" cy=\"12\" r=\"2\" fill=\"black\"/><circle cx=\"30\" cy=\"24\" r=\"2\" fill=\"black\"/></svg>", "profilelist", Languages::TextEditProfiles));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><text x=\"4\" y=\"22\" fill=\"black\" font-size=\"15\">Text</text></svg>", "textlist", Languages::TextEditTexts));
 		menu.AddChildTag(menuConfig);
 

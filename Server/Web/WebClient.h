@@ -39,6 +39,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/WebClientTurntable.h"
 #include "Server/Web/WebClientMacro.h"
 #include "Server/Web/WebClientJourney.h"
+#include "Server/Web/WebClientProfile.h"
 #include "Server/Web/WebClientRoute.h"
 #include "Server/Web/WebClientSignal.h"
 #include "Server/Web/WebClientStatic.h"
@@ -90,6 +91,7 @@ namespace Server { namespace Web
 				turntable(manager, *this),
 				macro(manager, *this, route),
 				journey(manager, *this),
+				profile(manager, *this),
 				headOnly(false),
 				buttonID(0)
 			{
@@ -371,6 +373,7 @@ namespace Server { namespace Web
 			WebClientTurntable turntable;
 			WebClientMacro macro;
 			WebClientJourney journey;
+			WebClientProfile profile;
 			bool headOnly;
 			unsigned int buttonID;
 	};

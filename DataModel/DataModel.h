@@ -40,3 +40,4 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/Turntable.h"
 #include "DataModel/Macro.h"
 #include "DataModel/Journey.h"
+#include "DataModel/Profile.h"

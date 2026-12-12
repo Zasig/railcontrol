@@ -88,6 +88,10 @@ static const MacroID MacroNone = 0;
 typedef ObjectID JourneyID;
 static const JourneyID JourneyNone = 0;
 
+// driving profile (events of a route)
+typedef ObjectID ProfileID;
+static const ProfileID ProfileNone = 0;
+
 static const Address AddressNone = 0;
 static const Address AddressDefault = 3;
 static const LocoID LocoNone = 0;
@@ -282,7 +286,8 @@ enum ObjectType : uint8_t
 	ObjectTypeCounter = 15,
 	ObjectTypeTurntable = 16,
 	ObjectTypeMacro = 17,
-	ObjectTypeJourney = 18
+	ObjectTypeJourney = 18,
+	ObjectTypeProfile = 19
 };
 
 enum Orientation : uint8_t

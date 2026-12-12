@@ -18,6 +18,7 @@ along with RailControl; see the file LICENCE. If not see
 <http://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <limits>
@@ -35,6 +36,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "RailControl.h"
 #include "Storage/TransactionGuard.h"
 #include "Utils/Integer.h"
+#include "Utils/Sound.h"
 #include "Utils/Utils.h"
 #include "Server/CS2/CS2Server.h"
 #include "Server/Web/WebServer.h"
@@ -106,6 +108,8 @@ Manager::Manager(Config& config)
 	selectRouteApproach = static_cast<DataModel::SelectRouteApproach>(Utils::Integer::StringToInteger(storage->GetSetting("SelectRouteApproach")));
 	nrOfTracksToReserve = static_cast<DataModel::Loco::NrOfTracksToReserve>(Utils::Integer::StringToInteger(storage->GetSetting("NrOfTracksToReserve"), 2));
 	lastMfxSid = static_cast<Address>(Utils::Integer::StringToInteger(storage->GetSetting("LastMfxSid"), 0));
+	soundDevice = storage->GetSetting("SoundDevice");
+	soundDirectory = storage->GetSetting("SoundDirectory");
 
 	controls[ControlIdWebServer] = new Server::Web::WebServer(*this, config.getStringValue("webserveraddress", "any"), config.getIntValue("webserverport", 8082));
 
@@ -226,6 +230,12 @@ Manager::Manager(Config& config)
 		logger->Info(Languages::TextLoadedJourney, journey.second->GetID(), journey.second->GetName());
 	}
 
+	storage->AllProfiles(profiles);
+	for (auto& profile : profiles)
+	{
+		logger->Info(Languages::TextLoadedProfile, profile.second->GetID(), profile.second->GetName());
+	}
+
 	storage->AllLocos(locos);
 	for (auto& loco : locos)
 	{
@@ -340,6 +350,7 @@ Manager::~Manager()
 		DeleteAllMapEntries(multipleUnits, multipleUnitMutex);
 		DeleteAllMapEntries(locos, locoMutex);
 		DeleteAllMapEntries(counters, counterMutex);
+		DeleteAllMapEntries(profiles, profileMutex);
 		DeleteAllMapEntries(journeys, journeyMutex);
 		DeleteAllMapEntries(macros, macroMutex);
 		DeleteAllMapEntries(turntables, turntableMutex);
@@ -1723,6 +1734,124 @@ bool Manager::LocoBaseFunctionState(const ControlType controlType,
 		name = locoBase->GetName();
 	}
 	LocoBasePublishFunctionState(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, function, state);
+	return true;
+}
+
+void Manager::LocoBaseProfileEvent(const ObjectIdentifier& locoBaseIdentifier,
+	const DataModel::Profile::Event& event,
+	const RouteID routeID)
+{
+	// speed and direction only while the loco drives the route, functions, macros and sounds always
+	const bool needsRoute = event.IsSpeed() || (event.action == DataModel::Profile::ActionOrientation);
+	Speed speed = MinSpeed;
+	Orientation orientation = OrientationRight;
+	{
+		const ObjectType type = locoBaseIdentifier.GetObjectType();
+		std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
+		std::lock_guard<std::mutex> guard(mutex);
+		const LocoBase* const locoBase = GetLocoBaseInternal(locoBaseIdentifier);
+		if (!locoBase)
+		{
+			return;
+		}
+		if (needsRoute && !locoBase->IsProfileRouteActive(routeID))
+		{
+			return;
+		}
+		if (event.IsSpeed())
+		{
+			speed = locoBase->ProfileSpeed(event, routeID);
+		}
+		orientation = static_cast<Orientation>(event.value);
+		if (orientation == OrientationChange)
+		{
+			orientation = (locoBase->GetOrientation() == OrientationLeft ? OrientationRight : OrientationLeft);
+		}
+	}
+
+	switch (event.action)
+	{
+		case DataModel::Profile::ActionSpeedLevel:
+		case DataModel::Profile::ActionSpeedPercent:
+			LocoBaseSpeed(ControlTypeInternal, locoBaseIdentifier, speed);
+			break;
+
+		case DataModel::Profile::ActionFunction:
+			LocoBaseFunctionNrState(ControlTypeInternal, locoBaseIdentifier, static_cast<LocoFunctionNr>(event.value), event.value2);
+			break;
+
+		case DataModel::Profile::ActionOrientation:
+			LocoBaseOrientation(ControlTypeInternal, locoBaseIdentifier, orientation);
+			break;
+
+		case DataModel::Profile::ActionMacro:
+			MacroExecute(static_cast<MacroID>(event.value));
+			break;
+
+		case DataModel::Profile::ActionSound:
+			PlaySound(event.file);
+			break;
+
+		default:
+			break;
+	}
+}
+
+bool Manager::LocoBaseFunctionNrState(const ControlType controlType,
+	const DataModel::ObjectIdentifier& locoBaseIdentifier,
+	const LocoFunctionNr function,
+	const unsigned int state)
+{
+	const ObjectType type = locoBaseIdentifier.GetObjectType();
+	std::mutex& mutex = (type == ObjectTypeLoco ? locoMutex : multipleUnitMutex);
+	const DataModel::LocoFunctionState newState = state ? DataModel::LocoFunctionStateOn : DataModel::LocoFunctionStateOff;
+	ControlID controlID;
+	LocoID locoID;
+	LocoType locoType;
+	Protocol protocol;
+	Address address;
+	Address serverAddress;
+	std::string name;
+	bool change;
+	{
+		LocoBase* locoBase = nullptr;
+		std::lock_guard<std::mutex> guard(mutex);
+		if (type == ObjectTypeLoco)
+		{
+			locoBase = GetLocoInternal(locoBaseIdentifier.GetObjectID());
+		}
+		else
+		{
+			locoBase = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
+		}
+
+		if (!locoBase)
+		{
+			return false;
+		}
+
+		change = LocoBaseFunctionState(locoBase, function, newState);
+		controlID = locoBase->GetControlID();
+		locoID = locoBase->GetID();
+		locoType = locoBase->GetLocoType();
+		protocol = locoBase->GetProtocol();
+		address = locoBase->GetAddress();
+		serverAddress = locoBase->GetServerAddress();
+		name = locoBase->GetName();
+	}
+	if (change)
+	{
+		LocoBasePublishFunctionState(controlType, controlID, locoID, locoType, protocol, address, serverAddress, name, function, newState);
+	}
+	if (state > DataModel::LocoFunctionStateOn)
+	{
+		std::thread([this, controlType, locoBaseIdentifier, function, state]()
+			{
+				Utils::Utils::SetThreadName("FunctionPulse");
+				Utils::Utils::SleepForMilliseconds(state * 100);
+				LocoBaseFunctionNrState(controlType, locoBaseIdentifier, function, DataModel::LocoFunctionStateOff);
+			}).detach();
+	}
 	return true;
 }
 
@@ -3566,10 +3695,34 @@ bool Manager::RouteDelete(const RouteID routeID,
 		}
 	}
 
+	// the driving profiles of the route are deleted with the route
+	vector<Profile*> routeProfiles;
+	{
+		std::lock_guard<std::mutex> guard(profileMutex);
+		for (auto it = profiles.begin(); it != profiles.end(); )
+		{
+			if (it->second->GetRoute() == routeID)
+			{
+				routeProfiles.push_back(it->second);
+				it = profiles.erase(it);
+				continue;
+			}
+			++it;
+		}
+	}
+
 	if (storage)
 	{
 		TransactionGuard guard(storage);
 		storage->DeleteRoute(routeID);
+		for (auto profile : routeProfiles)
+		{
+			storage->DeleteProfile(profile->GetID());
+		}
+	}
+	for (auto profile : routeProfiles)
+	{
+		delete profile;
 	}
 
 	const string& routeName = route->GetName();
@@ -5087,6 +5240,135 @@ bool Manager::JourneyDelete(const JourneyID journeyID,
 	return true;
 }
 
+/***************************
+* Driving profile          *
+***************************/
+
+Profile* Manager::GetProfile(const ProfileID profileID) const
+{
+	std::lock_guard<std::mutex> guard(profileMutex);
+	if (profiles.count(profileID) != 1)
+	{
+		return nullptr;
+	}
+	return profiles.at(profileID);
+}
+
+const map<string,DataModel::Profile*> Manager::ProfileListByName() const
+{
+	map<string,DataModel::Profile*> out;
+	std::lock_guard<std::mutex> guard(profileMutex);
+	for (auto& profile : profiles)
+	{
+		out[profile.second->GetName()] = profile.second;
+	}
+	return out;
+}
+
+bool Manager::ProfileSave(ProfileID profileID,
+	const string& name,
+	const RouteID routeID,
+	const Profile::Scope scope,
+	const LocoID locoID,
+	const TrainType trainTypes,
+	const vector<Profile::Event>& events,
+	string& result)
+{
+	if (!GetRoute(routeID))
+	{
+		result = Languages::GetText(Languages::TextRouteDoesNotExist);
+		return false;
+	}
+
+	Profile* profile = GetProfile(profileID);
+	if (!profile)
+	{
+		profile = CreateAndAddObject(profiles, profileMutex);
+	}
+
+	if (!profile)
+	{
+		result = Languages::GetText(Languages::TextUnableToAddProfile);
+		return false;
+	}
+
+	profileID = profile->GetID();
+	{
+		const string checkedName = CheckObjectName(profiles, profileMutex, profileID, name.size() == 0 ? Languages::GetText(Languages::TextProfile) : name);
+		std::lock_guard<std::mutex> guard(profileMutex);
+		profile->SetName(checkedName);
+		profile->SetRoute(routeID);
+		profile->SetScope(scope);
+		profile->SetLoco(locoID);
+		profile->SetTrainTypes(trainTypes);
+		profile->SetEvents(events);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->Save(*profile);
+	}
+	return true;
+}
+
+bool Manager::ProfileDelete(const ProfileID profileID,
+	string& result)
+{
+	Profile* profile = nullptr;
+	{
+		std::lock_guard<std::mutex> guard(profileMutex);
+		if (profileID == ProfileNone || profiles.count(profileID) != 1)
+		{
+			result = Languages::GetText(Languages::TextProfileDoesNotExist);
+			return false;
+		}
+		profile = profiles.at(profileID);
+		profiles.erase(profileID);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->DeleteProfile(profileID);
+	}
+
+	// locos driving a route have a copy of the events
+	delete profile;
+	return true;
+}
+
+vector<Profile::Event> Manager::ProfileEvents(const RouteID routeID,
+	const ObjectType locoType,
+	const LocoID locoID,
+	const TrainType trainType,
+	string& profileName) const
+{
+	std::lock_guard<std::mutex> guard(profileMutex);
+	const Profile* best = nullptr;
+	unsigned int bestMatch = 0;
+	for (auto& profile : profiles)
+	{
+		if (profile.second->GetRoute() != routeID)
+		{
+			continue;
+		}
+		const unsigned int match = profile.second->Matches(locoType, locoID, trainType);
+		if (match > bestMatch)
+		{
+			best = profile.second;
+			bestMatch = match;
+		}
+	}
+	if (!best)
+	{
+		profileName.clear();
+		return vector<Profile::Event>();
+	}
+	profileName = best->GetName();
+	return best->GetEvents();
+}
+
 bool Manager::LocoBaseStartJourney(const TrackID trackID,
 	const JourneyID journeyID,
 	const Journey::After after,
@@ -6306,6 +6588,58 @@ bool Manager::CheckControlProtocolAddress(const AddressType type, const ControlI
 		default:
 			return false;
 	}
+}
+
+string Manager::GetSoundDevice() const
+{
+	std::lock_guard<std::mutex> guard(soundMutex);
+	return soundDevice;
+}
+
+string Manager::GetSoundDirectory() const
+{
+	std::lock_guard<std::mutex> guard(soundMutex);
+	return soundDirectory;
+}
+
+bool Manager::PlaySound(const string& file) const
+{
+	string device;
+	string directory;
+	{
+		std::lock_guard<std::mutex> guard(soundMutex);
+		device = soundDevice;
+		directory = soundDirectory;
+	}
+	if (device.empty())
+	{
+		logger->Info(Languages::TextNoSoundDevice, file);
+		return false;
+	}
+	string path = file;
+	std::replace(path.begin(), path.end(), '\\', '/');
+	if (!path.empty() && path[0] != '/' && !directory.empty())
+	{
+		path = directory + (directory.back() == '/' ? "" : "/") + path;
+	}
+	return Utils::Sound::Play(logger, device, path);
+}
+
+bool Manager::SoundSettingsSave(const string& device, const string& directory)
+{
+	{
+		std::lock_guard<std::mutex> guard(soundMutex);
+		soundDevice = device;
+		soundDirectory = directory;
+	}
+	if (!storage)
+	{
+		return false;
+	}
+	Storage::TransactionGuard guard(storage);
+	storage->SaveSetting("SoundDevice", device);
+	storage->SaveSetting("SoundDirectory", directory);
+	return true;
 }
 
 bool Manager::SettingsSave(const Languages::Language language,

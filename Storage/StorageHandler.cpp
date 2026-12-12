@@ -391,6 +391,21 @@ namespace Storage
 		}
 	}
 
+	void StorageHandler::AllProfiles(std::map<ProfileID,DataModel::Profile*>& profiles)
+	{
+		vector<string> serializedObjects;
+		sqlite.ObjectsOfType(ObjectTypeProfile, serializedObjects);
+		for (auto& serializedObject : serializedObjects)
+		{
+			DataModel::Profile* profile = new DataModel::Profile(serializedObject);
+			if (!profile)
+			{
+				continue;
+			}
+			profiles[profile->GetID()] = profile;
+		}
+	}
+
 	void StorageHandler::SaveRelations(const vector<DataModel::Relation*> relations)
 	{
 		for (auto relation : relations)

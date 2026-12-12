@@ -90,9 +90,11 @@ DataModel/LocoConfig.h
 DataModel/LocoFunctions.cpp
 DataModel/Journey.cpp
 DataModel/Macro.cpp
+DataModel/Profile.cpp
 DataModel/LocoFunctions.h
 DataModel/Journey.h
 DataModel/Macro.h
+DataModel/Profile.h
 DataModel/MultipleUnit.cpp
 DataModel/MultipleUnit.h
 DataModel/Object.cpp
@@ -312,9 +314,11 @@ Server/Web/WebClientTrack.h
 Server/Web/WebClientTurntable.cpp
 Server/Web/WebClientJourney.cpp
 Server/Web/WebClientMacro.cpp
+Server/Web/WebClientProfile.cpp
 Server/Web/WebClientTurntable.h
 Server/Web/WebClientJourney.h
 Server/Web/WebClientMacro.h
+Server/Web/WebClientProfile.h
 Server/Web/WebServer.cpp
 Server/Web/WebServer.h
 Server/Z21/Z21Client.cpp
@@ -336,7 +340,9 @@ Utils/Network.h
 Utils/ThreadSafeQueue.h
 Utils/Backtrace.cpp
 Utils/Backtrace.h
+Utils/Sound.cpp
 Utils/Utils.cpp
+Utils/Sound.h
 Utils/Utils.h
 ${CMAKE_CURRENT_BINARY_DIR}/Version.cpp
 Version.h

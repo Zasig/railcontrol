@@ -29,6 +29,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/Journey.h"
 #include "DataModel/LocoConfig.h"
 #include "DataModel/Macro.h"
+#include "DataModel/Profile.h"
 #include "DataModel/Relation.h"
 #include "DataModel/Turntable.h"
 #include "Import/JetDatabase.h"
@@ -312,6 +313,12 @@ namespace Import
 			ImportPlan(zip, options, result);
 		}
 		ImportMacros(zip, result);
+		if (options.routes)
+		{
+			ImportProfiles(result);
+		}
+		wdpProfiles.clear();
+		routeStartContacts.clear();
 		importedRoutes.clear();
 		locoNamesById.clear();
 		locoNamesByAddress.clear();
@@ -435,7 +442,8 @@ namespace Import
 			+ to_string(result.routesCreated) + " routes, "
 			+ to_string(result.turntablesCreated) + " turntables, "
 			+ to_string(result.journeysCreated) + " journeys, "
-			+ to_string(result.macrosCreated) + " macros; "
+			+ to_string(result.macrosCreated) + " macros, "
+			+ to_string(result.profilesCreated) + " driving profiles; "
 			+ to_string(result.skipped) + " skipped\n";
 		report += "\nPlease check (" + to_string(result.checks.size()) + "):\n";
 		for (auto& check : result.checks)
@@ -1849,6 +1857,7 @@ namespace Import
 	void WinDigipetImport::LoadProfiles(const ZipArchive& zip, Result& result)
 	{
 		routeProfiles.clear();
+		wdpProfiles.clear();
 		if (!zip.Find("WDPROFILE.MDB"))
 		{
 			return;
@@ -1869,14 +1878,14 @@ namespace Import
 			const string events = Trim(table.Get(row, "Profil_Events"));
 			if (routeId <= 0 || events.empty())
 			{
+				if (!name.empty())
+				{
+					result.messages.push_back("Driving profile " + name + " not imported: " + (routeId <= 0 ? "no route" : "no events"));
+				}
 				continue;
 			}
 			// P_Lok_ID: 0 basic profile for all locos, -1 loco type pattern (P_Lok_Text), else the loco
-			if (table.GetInt(row, "P_Lok_ID") != 0)
-			{
-				result.messages.push_back("Driving profile " + name + " not imported: RailControl has no loco specific routes");
-				continue;
-			}
+			const int locoId = table.GetInt(row, "P_Lok_ID");
 			// Profil_Events: events separated by '@', fields by '|': "contact>time" ("0061>01.5", "d" for a distance), action, ...
 			vector<ProfileEvent> profile;
 			for (auto& eventText : Split(events, '@'))
@@ -1893,12 +1902,25 @@ namespace Import
 				event.distance = !time.empty() && time.back() == 'd';
 				event.delay = static_cast<Delay>(std::min(std::max(std::atof(time.c_str()) * 10 + 0.5, 0.0), 65535.0));
 				event.action = Trim(fields[1]);
+				event.fields = fields;
 				profile.push_back(event);
 			}
-			if (!profile.empty())
+			if (profile.empty())
+			{
+				result.messages.push_back("Driving profile " + name + " not imported: no readable event");
+				continue;
+			}
+			if (locoId == 0)
 			{
 				routeProfiles[routeId] = profile;
 			}
+			WdpProfile wdpProfile;
+			wdpProfile.name = name;
+			wdpProfile.routeId = routeId;
+			wdpProfile.locoId = locoId;
+			wdpProfile.locoText = Trim(table.Get(row, "P_Lok_Text"));
+			wdpProfile.events = profile;
+			wdpProfiles.push_back(wdpProfile);
 		}
 	}
 
@@ -1912,9 +1934,14 @@ namespace Import
 		const map<string,DataModel::Route*> existingRoutes = manager.RouteListByName();
 		const map<string,DataModel::Turntable*> turntables = manager.TurntableListByName();
 		importedRoutes.clear();
+		routeStartContacts.clear();
 		for (auto& route : SplitReversingRoutes(result))
 		{
 			importedRoutes[route.id].push_back(std::make_pair(route.name, route.destinationContact));
+			if (!route.part)
+			{
+				routeStartContacts[route.id] = route.startContact;
+			}
 			if (existingRoutes.count(route.name))
 			{
 				++result.skipped;
@@ -2110,7 +2137,6 @@ namespace Import
 				bool reducedSet = false;
 				bool creepSet = false;
 				bool stopSet = false;
-				string notImported;
 				for (auto& event : profile->second)
 				{
 					const string feedbackName = "RM " + to_string(event.contact);
@@ -2132,8 +2158,7 @@ namespace Import
 						const int eventSpeed = ToInt(event.action.substr(1));
 						if (eventSpeed == 0)
 						{
-							// stopping within the route, a following event starts again
-							notImported += (notImported.empty() ? "" : ", ") + feedbackName + " " + event.action;
+							// stopping within the route is imported as driving profile
 							continue;
 						}
 						const int level = eventSpeed >= 60 ? DataModel::Route::SpeedTravel
@@ -2157,11 +2182,7 @@ namespace Import
 						lastLevel = level;
 						continue;
 					}
-					notImported += (notImported.empty() ? "" : ", ") + feedbackName + " " + (event.action == "<< >>" ? "change direction" : event.action);
-				}
-				if (!notImported.empty())
-				{
-					result.checks.push_back("Route " + route.name + ": events of the driving profile not imported: " + notImported);
+					// other events are imported as driving profile
 				}
 			}
 
@@ -2466,6 +2487,303 @@ namespace Import
 		return loco.GetType() == LocoTypeLoco ? loco.GetLocoID() : LocoNone;
 	}
 
+	void WinDigipetImport::MacroLocoSteps(const string& field, vector<DataModel::Relation*>& steps, Priority& priority, string& unknownLocos) const
+	{
+		for (auto& function : Split(field, '/'))
+		{
+			const size_t sign = function.find_first_of("+-");
+			if (sign == string::npos || sign == 0)
+			{
+				continue;
+			}
+			const int reference = ToInt(function.substr(0, sign));
+			const int number = ToInt(function.substr(sign + 1));
+			const LocoID locoId = MacroLoco(reference);
+			if (locoId == LocoNone || number < 0 || number > 31)
+			{
+				unknownLocos += (unknownLocos.empty() ? "" : ", ") + function.substr(0, sign);
+				continue;
+			}
+			steps.push_back(new DataModel::Relation(&manager,
+				DataModel::ObjectIdentifier(ObjectTypeMacro, MacroNone),
+				DataModel::ObjectIdentifier(ObjectTypeLoco, locoId),
+				DataModel::Relation::RelationTypeMacroStep,
+				priority++,
+				DataModel::Macro::LocoStepData(static_cast<ObjectID>(number),
+					function[sign] == '+' ? DataModel::LocoFunctionStateOn : DataModel::LocoFunctionStateOff)));
+		}
+	}
+
+	namespace
+	{
+		// "W0%A7Sound%5CAb6%2Emp3" -> "W0\xA7Sound\\Ab6.mp3" (bytes in Windows-1252)
+		string UrlDecode(const string& text)
+		{
+			string decoded;
+			for (size_t i = 0; i < text.size(); ++i)
+			{
+				if (text[i] == '%' && i + 2 < text.size() && std::isxdigit(static_cast<unsigned char>(text[i + 1])) && std::isxdigit(static_cast<unsigned char>(text[i + 2])))
+				{
+					decoded += static_cast<char>(std::strtol(text.substr(i + 1, 2).c_str(), nullptr, 16));
+					i += 2;
+					continue;
+				}
+				decoded += text[i];
+			}
+			return decoded;
+		}
+
+		bool IsFunctionField(const string& field)
+		{
+			if (field.size() < 2 || (field[0] != 'f' && field[0] != 'F'))
+			{
+				return false;
+			}
+			for (size_t i = 1; i < field.size(); ++i)
+			{
+				if (!std::isdigit(static_cast<unsigned char>(field[i])))
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+	}
+
+	void WinDigipetImport::ImportProfiles(Result& result)
+	{
+		if (wdpProfiles.empty())
+		{
+			return;
+		}
+		const map<string,DataModel::Feedback*> feedbacks = manager.FeedbackListByName();
+		const map<string,LocoID> locos = manager.LocoIdsByName();
+		const map<string,DataModel::Profile*> existingProfiles = manager.ProfileListByName();
+		map<string,RouteID> routeIds;
+		for (auto& route : manager.RouteListByName())
+		{
+			routeIds[route.first] = route.second->GetID();
+		}
+		bool functionsImported = false;
+		for (auto& wdpProfile : wdpProfiles)
+		{
+			const string profileText = "Driving profile " + wdpProfile.name;
+			if (existingProfiles.count(wdpProfile.name))
+			{
+				++result.skipped;
+				continue;
+			}
+			auto imported = importedRoutes.find(wdpProfile.routeId);
+			if (imported == importedRoutes.end())
+			{
+				result.messages.push_back(profileText + " not imported: the route has not been imported");
+				continue;
+			}
+			if (imported->second.size() != 1)
+			{
+				result.messages.push_back(profileText + " not imported: the route is split at its direction change");
+				continue;
+			}
+			auto routeId = routeIds.find(imported->second[0].first);
+			if (routeId == routeIds.end())
+			{
+				result.messages.push_back(profileText + " not imported: route " + imported->second[0].first + " not found");
+				continue;
+			}
+
+			DataModel::Profile::Scope scope = DataModel::Profile::ScopeAll;
+			LocoID locoId = LocoNone;
+			TrainType trainTypes = TrainTypeUnknown;
+			if (wdpProfile.locoId == -1)
+			{
+				// the loco import sets the train type cargo for locos with "Güter" or "Rangier" in the description
+				if (LocoTrainType(wdpProfile.locoText) != TrainTypeCargoLocal)
+				{
+					result.messages.push_back(profileText + " not imported: loco pattern " + wdpProfile.locoText + " can not be mapped to train types");
+					continue;
+				}
+				scope = DataModel::Profile::ScopeTrainType;
+				trainTypes = TrainTypeCargo;
+				result.checks.push_back(profileText + ": loco pattern " + wdpProfile.locoText + " imported as profile for all cargo train types, check the train types of the locos");
+			}
+			else if (wdpProfile.locoId != 0)
+			{
+				auto locoName = locoNamesById.find(wdpProfile.locoId);
+				auto loco = locoName == locoNamesById.end() ? locos.end() : locos.find(locoName->second);
+				if (loco == locos.end())
+				{
+					result.messages.push_back(profileText + " not imported: loco " + to_string(wdpProfile.locoId) + " has not been imported");
+					continue;
+				}
+				scope = DataModel::Profile::ScopeLoco;
+				locoId = loco->second;
+			}
+
+			auto startContact = routeStartContacts.find(wdpProfile.routeId);
+			vector<DataModel::Profile::Event> events;
+			map<unsigned int,bool> functionStates;
+			string notImported;
+			bool distance = false;
+			unsigned int macroNumber = 0;
+			for (auto& wdpEvent : wdpProfile.events)
+			{
+				const string contactText = "RM " + to_string(wdpEvent.contact);
+				DataModel::Profile::Event event;
+				if (wdpEvent.contact == 0 || (startContact != routeStartContacts.end() && wdpEvent.contact == startContact->second))
+				{
+					event.feedback = FeedbackNone;
+				}
+				else
+				{
+					auto feedback = feedbacks.find(contactText);
+					if (feedback == feedbacks.end())
+					{
+						notImported += (notImported.empty() ? "" : ", ") + contactText + " (feedback not found)";
+						continue;
+					}
+					event.feedback = feedback->second->GetID();
+				}
+				event.delay = wdpEvent.distance ? 0 : wdpEvent.delay;
+				distance |= wdpEvent.distance;
+				const string& action = wdpEvent.action;
+
+				if (action == "STOP" || (action.size() == 4 && action[0] == 'V' && std::isdigit(static_cast<unsigned char>(action[1]))))
+				{
+					const int speed = action == "STOP" ? 0 : ToInt(action.substr(1));
+					event.action = DataModel::Profile::ActionSpeedLevel;
+					event.value = speed == 0 ? DataModel::Profile::SpeedLevelStop
+						: (speed >= 60 ? DataModel::Profile::SpeedLevelTravel
+						: (speed >= 25 ? DataModel::Profile::SpeedLevelReduced : DataModel::Profile::SpeedLevelCreeping));
+					events.push_back(event);
+				}
+				else if (action == "<< >>")
+				{
+					event.action = DataModel::Profile::ActionOrientation;
+					event.value = OrientationChange;
+					events.push_back(event);
+				}
+				else if (action == "SWITCH")
+				{
+					const string payload = wdpEvent.fields.size() > 2 ? wdpEvent.fields[2] : "";
+					const string decoded = JetDatabase::Cp1252ToUtf8(reinterpret_cast<const uint8_t*>(UrlDecode(payload).data()), UrlDecode(payload).size());
+					const string separator = "\xC2\xA7"; // section sign in UTF-8
+					const size_t start = decoded.find(separator);
+					if (decoded.compare(0, 2, "W0") == 0 && start != string::npos)
+					{
+						// sound: W0§Sound\Ab6.mp3/0/100/0
+						string file = decoded.substr(start + separator.size());
+						file = file.substr(0, file.find('/'));
+						if (!file.empty())
+						{
+							event.action = DataModel::Profile::ActionSound;
+							event.file = file;
+							events.push_back(event);
+							result.checks.push_back(profileText + ": sound " + file + " is played on the server, copy the sound files into the sound directory and select the sound device in the settings");
+							continue;
+						}
+					}
+					string text = decoded;
+					std::replace(text.begin(), text.end(), '\n', ' ');
+					notImported += (notImported.empty() ? "" : ", ") + contactText + " SWITCH " + text;
+					continue;
+				}
+				else if (action != "OHNE_V" && !action.empty())
+				{
+					notImported += (notImported.empty() ? "" : ", ") + contactText + " " + action;
+				}
+
+				// functions of the driving loco: "f2" (assumed: lower case on, upper case off), only changes are imported
+				for (size_t field = 2; field < wdpEvent.fields.size(); ++field)
+				{
+					const string functionText = Trim(wdpEvent.fields[field]);
+					if (!IsFunctionField(functionText))
+					{
+						continue;
+					}
+					const unsigned int number = static_cast<unsigned int>(ToInt(functionText.substr(1)));
+					const bool on = functionText[0] == 'f';
+					auto state = functionStates.find(number);
+					if (state != functionStates.end() && state->second == on)
+					{
+						continue;
+					}
+					functionStates[number] = on;
+					DataModel::Profile::Event functionEvent = event;
+					functionEvent.action = DataModel::Profile::ActionFunction;
+					functionEvent.value = number;
+					functionEvent.value2 = on ? 1 : 0;
+					functionEvent.file.clear();
+					events.push_back(functionEvent);
+					functionsImported = true;
+				}
+
+				// functions of other locos (coaches with function decoders): "012+15/078+15/" in field 5 of basic profiles
+				if (wdpEvent.fields.size() > 5 && wdpEvent.fields[5].find_first_of("+-") != string::npos)
+				{
+					vector<DataModel::Relation*> steps;
+					Priority priority = 1;
+					string unknownLocos;
+					MacroLocoSteps(wdpEvent.fields[5], steps, priority, unknownLocos);
+					if (!unknownLocos.empty())
+					{
+						result.checks.push_back(profileText + " " + contactText + ": loco references " + unknownLocos
+							+ " match neither a Win-Digipet loco ID nor a digital address, add the loco functions manually");
+					}
+					if (steps.empty())
+					{
+						continue;
+					}
+					const string macroName = wdpProfile.name + " " + contactText + " #" + to_string(++macroNumber);
+					string saveResult;
+					if (!manager.MacroSave(MacroNone, macroName, steps, saveResult))
+					{
+						result.messages.push_back("Macro " + macroName + ": " + saveResult);
+						continue;
+					}
+					++result.macrosCreated;
+					const map<string,DataModel::Macro*> macros = manager.MacroListByName();
+					auto macro = macros.find(macroName);
+					if (macro == macros.end())
+					{
+						continue;
+					}
+					DataModel::Profile::Event macroEvent = event;
+					macroEvent.action = DataModel::Profile::ActionMacro;
+					macroEvent.value = macro->second->GetID();
+					macroEvent.value2 = 0;
+					macroEvent.file.clear();
+					events.push_back(macroEvent);
+				}
+			}
+
+			if (events.empty())
+			{
+				result.messages.push_back(profileText + " not imported: no event can be imported");
+				continue;
+			}
+			string saveResult;
+			if (!manager.ProfileSave(ProfileNone, wdpProfile.name, routeId->second, scope, locoId, trainTypes, events, saveResult))
+			{
+				result.messages.push_back(profileText + ": " + saveResult);
+				++result.skipped;
+				continue;
+			}
+			++result.profilesCreated;
+			if (!notImported.empty())
+			{
+				result.messages.push_back(profileText + ": events not imported: " + notImported);
+			}
+			if (distance)
+			{
+				result.checks.push_back(profileText + ": delays given as distance are imported without delay");
+			}
+		}
+		if (functionsImported)
+		{
+			result.checks.push_back("Driving profiles: loco functions are imported as \"f<n>\" = on and \"F<n>\" = off and only when they change, check the loco functions of the profiles");
+		}
+	}
+
 	void WinDigipetImport::ImportMacros(const ZipArchive& zip, Result& result)
 	{
 		if (!zip.Find("WDPROFILE.MDB"))
@@ -2522,29 +2840,7 @@ namespace Import
 						static_cast<DataModel::Relation::Data>(std::min(time - lastTime, 0xFFFF))));
 					lastTime = time;
 				}
-				for (auto& function : Split(fields[5], '/'))
-				{
-					const size_t sign = function.find_first_of("+-");
-					if (sign == string::npos || sign == 0)
-					{
-						continue;
-					}
-					const int reference = ToInt(function.substr(0, sign));
-					const int number = ToInt(function.substr(sign + 1));
-					const LocoID locoId = MacroLoco(reference);
-					if (locoId == LocoNone || number < 0 || number > 31)
-					{
-						unknownLocos += (unknownLocos.empty() ? "" : ", ") + function.substr(0, sign);
-						continue;
-					}
-					steps.push_back(new DataModel::Relation(&manager,
-						DataModel::ObjectIdentifier(ObjectTypeMacro, MacroNone),
-						DataModel::ObjectIdentifier(ObjectTypeLoco, locoId),
-						DataModel::Relation::RelationTypeMacroStep,
-						priority++,
-						DataModel::Macro::LocoStepData(static_cast<ObjectID>(number),
-							function[sign] == '+' ? DataModel::LocoFunctionStateOn : DataModel::LocoFunctionStateOff)));
-				}
+				MacroLocoSteps(fields[5], steps, priority, unknownLocos);
 				for (size_t field = 1; field < fields.size(); ++field)
 				{
 					if (field == 1 || field == 4 || field == 5 || field == 12)

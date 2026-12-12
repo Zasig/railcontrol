@@ -138,6 +138,14 @@ namespace DataModel
 				routeSecond = nullptr;
 				releaseRouteQueue.EnqueueBack(removeRoute);
 			}
+			{
+				std::lock_guard<std::mutex> profileGuard(profileMutex);
+				profileEventsFirst.clear();
+				profileEventsSecond.clear();
+				profileRouteFirst = RouteNone;
+				profileRouteSecond = RouteNone;
+				profileNextSpeed = MinSpeed;
+			}
 			if (trackFrom)
 			{
 				Track* removeTrack = trackFrom;
@@ -577,7 +585,28 @@ namespace DataModel
 
 			// FIXME: default = MinSpeed
 		}
-		manager->LocoBaseSpeed(ControlTypeInternal, GetObjectIdentifier(), newSpeed);
+
+		// driving profile: a speed event at the start replaces the speed of the route,
+		// a delayed one delays the departure
+		const std::vector<Profile::Event> events = GetProfileEvents(routeFirst);
+		{
+			std::lock_guard<std::mutex> profileGuard(profileMutex);
+			profileEventsFirst = events;
+			profileEventsSecond.clear();
+			profileRouteFirst = routeFirst->GetID();
+			profileRouteSecond = RouteNone;
+			profileNextSpeed = MinSpeed;
+		}
+		Speed profileSpeed = newSpeed;
+		const bool startSpeedNow = ExecuteProfileEvents(events, routeFirst->GetID(), FeedbackNone, profileSpeed);
+		if (startSpeedNow)
+		{
+			manager->LocoBaseSpeed(ControlTypeInternal, GetObjectIdentifier(), profileSpeed);
+		}
+		else if (!HasProfileStartSpeed(events))
+		{
+			manager->LocoBaseSpeed(ControlTypeInternal, GetObjectIdentifier(), newSpeed);
+		}
 		state = LocoStateAutomodeGetSecond;
 	}
 
@@ -647,6 +676,22 @@ namespace DataModel
 		reducedDelay = routeSecond->GetReducedDelay();
 
 		wait = routeSecond->GetWaitAfterRelease();
+
+		const std::vector<Profile::Event> events = GetProfileEvents(routeSecond);
+		Speed nextSpeed = GetRouteSpeed(routeSecond->GetSpeed());
+		for (auto& event : events)
+		{
+			if (event.feedback == FeedbackNone && event.delay == 0 && event.IsSpeed())
+			{
+				nextSpeed = ProfileSpeed(event, RouteNone);
+			}
+		}
+		{
+			std::lock_guard<std::mutex> profileGuard(profileMutex);
+			profileEventsSecond = events;
+			profileRouteSecond = routeSecond->GetID();
+			profileNextSpeed = nextSpeed;
+		}
 
 		manager->TrackPublishState(newTrack);
 		state = LocoStateAutomodeRunning;
@@ -1057,6 +1102,24 @@ namespace DataModel
 			}
 		}
 
+		// driving profile of the route the loco is driving, an immediate stop of the route and an overrun have priority
+		std::vector<Profile::Event> events;
+		RouteID profileRouteID;
+		{
+			std::lock_guard<std::mutex> profileGuard(profileMutex);
+			events = profileEventsFirst;
+			profileRouteID = profileRouteFirst;
+		}
+		if (profileRouteID != RouteNone && feedbackID != FeedbackNone)
+		{
+			Speed profileSpeed = newSpeed;
+			const bool found = ExecuteProfileEvents(events, profileRouteID, feedbackID, profileSpeed);
+			if (found && (feedbackID != feedbackIdOver) && !((feedbackID == feedbackIdStop) && (stopDelay == 0)))
+			{
+				newSpeed = profileSpeed;
+			}
+		}
+
 		if (feedbackID == feedbackIdOver)
 		{
 			manager->Booster(ControlTypeInternal, BoosterStateStop);
@@ -1094,12 +1157,25 @@ namespace DataModel
 		}
 
 		Speed newSpeed = GetRouteSpeed(routeSecond->GetSpeed());
+		const RouteID nextRouteID = routeSecond->GetID();
+
+		ShiftRoute();
+
+		// driving profile: start events of the next route
+		std::vector<Profile::Event> events;
+		{
+			std::lock_guard<std::mutex> profileGuard(profileMutex);
+			events = profileEventsFirst;
+		}
+		Speed profileSpeed = newSpeed;
+		if (ExecuteProfileEvents(events, nextRouteID, FeedbackNone, profileSpeed))
+		{
+			newSpeed = profileSpeed;
+		}
 		if (speed != newSpeed)
 		{
 			manager->LocoBaseSpeed(ControlTypeInternal, GetObjectIdentifier(), newSpeed);
 		}
-
-		ShiftRoute();
 
 		// set state
 		switch (state)
@@ -1177,6 +1253,14 @@ namespace DataModel
 		Route* removeRoute = routeFirst;
 		routeFirst = routeSecond;
 		routeSecond = nullptr;
+		{
+			std::lock_guard<std::mutex> profileGuard(profileMutex);
+			profileEventsFirst = profileEventsSecond;
+			profileEventsSecond.clear();
+			profileRouteFirst = profileRouteSecond;
+			profileRouteSecond = RouteNone;
+			profileNextSpeed = MinSpeed;
+		}
 
 		Track* removeTrack = trackFrom;
 		trackFrom = trackFirst;
@@ -1192,6 +1276,136 @@ namespace DataModel
 		{
 			releaseTrackQueue.EnqueueBack(removeTrack);
 		}
+	}
+
+	std::vector<Profile::Event> LocoBase::GetProfileEvents(const Route* const route) const
+	{
+		if (!route)
+		{
+			return std::vector<Profile::Event>();
+		}
+		std::string profileName;
+		std::vector<Profile::Event> events = manager->ProfileEvents(route->GetID(), GetObjectType(), GetID(), trainType, profileName);
+		if (!profileName.empty())
+		{
+			logger->Info(Languages::TextUsesProfile, profileName, route->GetName());
+		}
+		return events;
+	}
+
+	Speed LocoBase::ProfileSpeed(const Profile::Event& event, const RouteID routeID) const
+	{
+		Speed newSpeed = MinSpeed;
+		if (event.action == Profile::ActionSpeedPercent)
+		{
+			newSpeed = static_cast<Speed>(std::min(event.value, 100U) * maxSpeed / 100);
+		}
+		else
+		{
+			switch (event.value)
+			{
+				case Profile::SpeedLevelCreeping:
+					newSpeed = creepingSpeed;
+					break;
+
+				case Profile::SpeedLevelReduced:
+					newSpeed = reducedSpeed;
+					break;
+
+				case Profile::SpeedLevelTravel:
+					newSpeed = travelSpeed;
+					break;
+
+				case Profile::SpeedLevelMax:
+					newSpeed = maxSpeed;
+					break;
+
+				case Profile::SpeedLevelStop:
+				default:
+					newSpeed = MinSpeed;
+					break;
+			}
+		}
+
+		if (routeID != RouteNone)
+		{
+			// the next route is already reserved: the loco does not stop or slow down below its speed
+			std::lock_guard<std::mutex> profileGuard(profileMutex);
+			if ((routeID == profileRouteFirst) && (profileRouteSecond != RouteNone) && (newSpeed < profileNextSpeed))
+			{
+				newSpeed = profileNextSpeed;
+			}
+		}
+		return newSpeed;
+	}
+
+	bool LocoBase::ExecuteProfileEvents(const std::vector<Profile::Event>& events,
+		const RouteID routeID,
+		const FeedbackID feedbackID,
+		Speed& newSpeed)
+	{
+		bool found = false;
+		for (auto& event : events)
+		{
+			if (event.feedback != feedbackID)
+			{
+				continue;
+			}
+			if (event.IsSpeed() && (event.delay == 0))
+			{
+				newSpeed = ProfileSpeed(event, routeID);
+				found = true;
+				continue;
+			}
+			ExecuteProfileEventDelayed(event, routeID);
+		}
+		return found;
+	}
+
+	void LocoBase::ExecuteProfileEventDelayed(const Profile::Event& event, const RouteID routeID)
+	{
+		// the thread must not use this, the loco can be deleted while the thread sleeps,
+		// the manager looks the loco up again by its identifier
+		Manager* const m = manager;
+		const ObjectIdentifier locoBaseIdentifier = GetObjectIdentifier();
+		std::thread([m, locoBaseIdentifier, event, routeID]()
+			{
+				Utils::Utils::SetThreadName("ProfileEvent");
+				if (event.delay)
+				{
+					Utils::Utils::SleepForMilliseconds(event.delay * 100);
+				}
+				m->LocoBaseProfileEvent(locoBaseIdentifier, event, routeID);
+			}).detach();
+	}
+
+	bool LocoBase::IsProfileRouteActive(const RouteID routeID) const
+	{
+		switch (state)
+		{
+			case LocoStateAutomodeGetFirst:
+			case LocoStateAutomodeGetSecond:
+			case LocoStateAutomodeRunning:
+			case LocoStateStopping:
+				break;
+
+			default:
+				return false;
+		}
+		std::lock_guard<std::mutex> profileGuard(profileMutex);
+		return (routeID != RouteNone) && ((routeID == profileRouteFirst) || (routeID == profileRouteSecond));
+	}
+
+	bool LocoBase::HasProfileStartSpeed(const std::vector<Profile::Event>& events)
+	{
+		for (auto& event : events)
+		{
+			if (event.feedback == FeedbackNone && event.IsSpeed())
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	LocoBase& LocoBase::operator=(const Hardware::LocoCacheEntry& loco)

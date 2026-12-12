@@ -741,6 +741,41 @@ class Manager
 			const DataModel::Journey::After after,
 			std::string& result);
 
+		// driving profile
+		DataModel::Profile* GetProfile(const ProfileID profileID) const;
+
+		const std::map<std::string,DataModel::Profile*> ProfileListByName() const;
+
+		bool ProfileSave(ProfileID profileID,
+			const std::string& name,
+			const RouteID routeID,
+			const DataModel::Profile::Scope scope,
+			const LocoID locoID,
+			const TrainType trainTypes,
+			const std::vector<DataModel::Profile::Event>& events,
+			std::string& result);
+
+		bool ProfileDelete(const ProfileID profileID,
+			std::string& result);
+
+		// the events of the best matching profile of the route for the loco, empty if there is none
+		std::vector<DataModel::Profile::Event> ProfileEvents(const RouteID routeID,
+			const ObjectType locoType,
+			const LocoID locoID,
+			const TrainType trainType,
+			std::string& profileName) const;
+
+		// executes a driving profile event after its delay, speed and orientation only while the loco drives the route
+		void LocoBaseProfileEvent(const DataModel::ObjectIdentifier& locoBaseIdentifier,
+			const DataModel::Profile::Event& event,
+			const RouteID routeID);
+
+		// switches a function by its number, state > LocoFunctionStateOn: on for state * 100ms
+		bool LocoBaseFunctionNrState(const ControlType controlType,
+			const DataModel::ObjectIdentifier& locoBaseIdentifier,
+			const DataModel::LocoFunctionNr function,
+			const unsigned int state);
+
 		// automode
 		bool LocoBaseIntoTrack(Logger::Logger* logger, const DataModel::ObjectIdentifier& locoBaseIdentifier, const TrackID trackID);
 		bool LocoRelease(const LocoID locoID);
@@ -823,6 +858,14 @@ class Manager
 		{
 			return nrOfTracksToReserve;
 		}
+
+		std::string GetSoundDevice() const;
+		std::string GetSoundDirectory() const;
+
+		// plays a sound file (absolute or relative to the sound directory, '\\' is replaced by '/') on the sound device
+		bool PlaySound(const std::string& file) const;
+
+		bool SoundSettingsSave(const std::string& device, const std::string& directory);
 
 		bool SettingsSave(const Languages::Language language,
 			const StartupInitLocos startupInitLocos,
@@ -1294,6 +1337,15 @@ class Manager
 		// journey
 		std::map<JourneyID,DataModel::Journey*> journeys;
 		mutable std::mutex journeyMutex;
+
+		// driving profile
+		std::map<ProfileID,DataModel::Profile*> profiles;
+		mutable std::mutex profileMutex;
+
+		// sound
+		mutable std::mutex soundMutex;
+		std::string soundDevice;
+		std::string soundDirectory;
 
 		// storage
 		Storage::StorageHandler* storage;

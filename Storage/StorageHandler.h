@@ -126,6 +126,13 @@ namespace Storage
 				sqlite.DeleteObject(ObjectTypeJourney, journeyID);
 			}
 
+			void AllProfiles(std::map<ProfileID,DataModel::Profile*>& profiles);
+
+			inline void DeleteProfile(ProfileID profileID)
+			{
+				sqlite.DeleteObject(ObjectTypeProfile, profileID);
+			}
+
 			inline void DeleteCounter(CounterID counterID)
 			{
 				sqlite.DeleteObject(ObjectTypeCounter, counterID);
