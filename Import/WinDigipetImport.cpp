@@ -1350,6 +1350,19 @@ namespace Import
 				connections[cell.first] = cell.second;
 			}
 		}
+		// symbols without address drawn into a track (e.g. a track label like "05", symbol group 15) continue the track
+		for (auto& entry : entries)
+		{
+			if (entry.address1 > 0 || IsTrackCell(entry) || connections.count(CellPosition(entry.x, entry.y)))
+			{
+				continue;
+			}
+			const unsigned int line = LineThrough(entry);
+			if (line != SideNone)
+			{
+				AddTrackFillCell(entry, line);
+			}
+		}
 	}
 
 	void WinDigipetImport::SwitchSides(const PlanEntry& entry, unsigned int& entrySide, unsigned int& branchSide)
