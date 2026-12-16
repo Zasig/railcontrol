@@ -51,6 +51,7 @@ namespace DataModel
 			inline ~MultipleUnit()
 			{
 				DeleteSlaves();
+				DeleteWagons();
 			}
 
 			inline ObjectType GetObjectType() const override
@@ -88,6 +89,26 @@ namespace DataModel
 				return out;
 			}
 
+			// wagons (relations of type RelationTypeMultipleUnitWagon) make the multiple unit a train:
+			// a train needs one loco only, its length and train type are calculated from the vehicles
+			void DeleteWagons();
+			void AssignWagons(const std::vector<DataModel::Relation*>& newWagons);
+
+			inline const std::vector<DataModel::Relation*>& GetWagons() const
+			{
+				return wagons;
+			}
+
+			inline const std::vector<WagonID> GetWagonIDs() const
+			{
+				std::vector<WagonID> out;
+				for (auto const & wagon : wagons)
+				{
+					out.push_back(wagon->ObjectID2());
+				}
+				return out;
+			}
+
 			void SetSpeed(const Speed speed) override;
 
 			void SetFunctionState(const DataModel::LocoFunctionNr nr,
@@ -97,5 +118,6 @@ namespace DataModel
 
 		private:
 			std::vector<DataModel::Relation*> slaves;
+			std::vector<DataModel::Relation*> wagons;
 	};
 } // namespace DataModel

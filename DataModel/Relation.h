@@ -50,6 +50,7 @@ namespace DataModel
 				RelationTypeRouteConditions   = (ObjectTypeRoute << 3) + 2,
 				RelationTypeClusterTrack      = (ObjectTypeCluster << 3),
 				RelationTypeMultipleUnitLoco  = (ObjectTypeMultipleUnit << 3),
+				RelationTypeMultipleUnitWagon = (ObjectTypeMultipleUnit << 3) + 1,
 				RelationTypeMacroStep         = (ObjectTypeMacro << 3),
 			};
 

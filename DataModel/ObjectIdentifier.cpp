@@ -298,6 +298,9 @@ namespace DataModel
 			case ObjectTypeJourney:
 				return "journey";
 
+			case ObjectTypeWagon:
+				return "wagon";
+
 			default:
 				return "object";
 		}

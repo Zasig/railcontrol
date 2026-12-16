@@ -133,6 +133,14 @@ namespace Storage
 				sqlite.DeleteObject(ObjectTypeProfile, profileID);
 			}
 
+			void AllWagons(std::map<WagonID,DataModel::Wagon*>& wagons);
+
+			inline void DeleteWagon(WagonID wagonID)
+			{
+				sqlite.DeleteRelationsTo(ObjectTypeWagon, wagonID);
+				sqlite.DeleteObject(ObjectTypeWagon, wagonID);
+			}
+
 			inline void DeleteCounter(CounterID counterID)
 			{
 				sqlite.DeleteObject(ObjectTypeCounter, counterID);

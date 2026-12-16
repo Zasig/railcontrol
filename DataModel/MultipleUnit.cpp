@@ -83,6 +83,22 @@ namespace DataModel
 		return true;
 	}
 
+	void MultipleUnit::DeleteWagons()
+	{
+		while (wagons.size() > 0)
+		{
+			Relation* wagon = wagons.back();
+			wagons.pop_back();
+			delete wagon;
+		}
+	}
+
+	void MultipleUnit::AssignWagons(const std::vector<DataModel::Relation*>& newWagons)
+	{
+		DeleteWagons();
+		wagons = newWagons;
+	}
+
 	void MultipleUnit::SetSpeed(const Speed speed)
 	{
 		LocoBase::SetSpeed(speed);

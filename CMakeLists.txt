@@ -91,10 +91,12 @@ DataModel/LocoFunctions.cpp
 DataModel/Journey.cpp
 DataModel/Macro.cpp
 DataModel/Profile.cpp
+DataModel/Wagon.cpp
 DataModel/LocoFunctions.h
 DataModel/Journey.h
 DataModel/Macro.h
 DataModel/Profile.h
+DataModel/Wagon.h
 DataModel/MultipleUnit.cpp
 DataModel/MultipleUnit.h
 DataModel/Object.cpp
@@ -315,10 +317,12 @@ Server/Web/WebClientTurntable.cpp
 Server/Web/WebClientJourney.cpp
 Server/Web/WebClientMacro.cpp
 Server/Web/WebClientProfile.cpp
+Server/Web/WebClientWagon.cpp
 Server/Web/WebClientTurntable.h
 Server/Web/WebClientJourney.h
 Server/Web/WebClientMacro.h
 Server/Web/WebClientProfile.h
+Server/Web/WebClientWagon.h
 Server/Web/WebServer.cpp
 Server/Web/WebServer.h
 Server/Z21/Z21Client.cpp

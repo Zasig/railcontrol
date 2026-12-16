@@ -58,6 +58,7 @@ namespace Import
 			{
 				unsigned int locosCreated = 0;
 				unsigned int multipleUnitsCreated = 0;
+				unsigned int wagonsCreated = 0;
 				unsigned int switchesCreated = 0;
 				unsigned int signalsCreated = 0;
 				unsigned int accessoriesCreated = 0;
@@ -109,6 +110,10 @@ namespace Import
 			// the 4 groups of 4 decimal digits of LokTyp ("0004003200010008"), each a bitmask (entry n is 2^(n-1))
 			static std::vector<unsigned int> ParseLokTyp(const std::string& lokTyp);
 			static std::string PropulsionText(const Propulsion propulsion);
+			// train type of a train type text of the vehicle matrix (second column), TrainTypeUnknown for unused entries
+			static TrainType MatrixTrainType(const std::string& text);
+			// length of a vehicle in cm (field 14 of R2, "12.2"), 0 if unknown
+			static Length VehicleLength(const std::string& r2);
 
 		private:
 			struct PlanEntry
@@ -307,5 +312,6 @@ namespace Import
 			std::map<int,std::vector<ProfileEvent>> routeProfiles; // Win-Digipet route ID -> events of the basic profile
 			std::map<int,std::string> locoNamesById; // Win-Digipet loco ID -> RailControl loco name
 			std::map<int,std::string> locoNamesByAddress; // digital address -> RailControl loco name
+			std::map<int,WagonID> wagonIdsById; // Win-Digipet vehicle ID of a wagon (no decoder) -> RailControl wagon
 	};
 }

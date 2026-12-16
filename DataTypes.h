@@ -92,6 +92,10 @@ static const JourneyID JourneyNone = 0;
 typedef ObjectID ProfileID;
 static const ProfileID ProfileNone = 0;
 
+// wagon (vehicle without decoder, part of a train)
+typedef ObjectID WagonID;
+static const WagonID WagonNone = 0;
+
 static const Address AddressNone = 0;
 static const Address AddressDefault = 3;
 static const LocoID LocoNone = 0;
@@ -287,7 +291,8 @@ enum ObjectType : uint8_t
 	ObjectTypeTurntable = 16,
 	ObjectTypeMacro = 17,
 	ObjectTypeJourney = 18,
-	ObjectTypeProfile = 19
+	ObjectTypeProfile = 19,
+	ObjectTypeWagon = 20
 };
 
 enum Orientation : uint8_t
