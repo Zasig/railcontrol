@@ -285,6 +285,7 @@ namespace Import
 			Protocol accessoryProtocol = ProtocolNone;
 			std::map<CellPosition,const PlanEntry*> grid;
 			std::map<CellPosition,unsigned int> connections;
+			std::set<CellPosition> turntableCells; // cells of the turntables in the layout, connected to all sides
 			std::set<CellPosition> trackFillCells; // cells of signals and accessories that are drawn as track
 			std::set<CellPosition> movedCells; // cells used by moved accessories
 			std::map<CellPosition,std::vector<ItemReference>> cellItems;

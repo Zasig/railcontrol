@@ -922,8 +922,32 @@ namespace Import
 				vector<ItemReference> items;
 				switch (entry.type)
 				{
-					case 'W': // turnout
 					case 'G': // turnout (other symbol set)
+					{
+						// drawn as turnout, but without a track at the diverging side: a switching item on a straight track
+						// (e.g. the power relay of a turntable connection), imported as accessory next to the track
+						unsigned int entrySide;
+						unsigned int branchSide;
+						SwitchSides(entry, entrySide, branchSide);
+						const CellPosition branch(entry.x + (branchSide == SideEast ? 1 : (branchSide == SideWest ? -1 : 0)),
+							entry.y + (branchSide == SideSouth ? 1 : (branchSide == SideNorth ? -1 : 0)));
+						if ((NeighbourSides(branch) & Opposite(branchSide)) == 0)
+						{
+							const unsigned int line = entrySide | Opposite(entrySide);
+							AddTrackFillCell(entry, line);
+							const CellPosition position = FreeNeighbour(entry, line);
+							items.push_back({ ObjectTypeAccessory, CreateAccessory(entry, name, position, options, result), entry.type, 0, false });
+							result.checks.push_back("Turnout " + name + " has no track at its diverging side and was imported as accessory at "
+								+ to_string(position.first) + "/" + to_string(position.second) + ", the track runs straight through "
+								+ to_string(entry.x) + "/" + to_string(entry.y));
+							break;
+						}
+						CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result);
+						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
+						break;
+					}
+
+					case 'W': // turnout
 						CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result);
 						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
 						break;
@@ -1105,6 +1129,7 @@ namespace Import
 		grid.clear();
 		connections.clear();
 		trackFillCells.clear();
+		turntableCells.clear();
 		movedCells.clear();
 		cellItems.clear();
 		plannedTracks.clear();
@@ -1152,6 +1177,10 @@ namespace Import
 		if (connection != connections.end())
 		{
 			return connection->second;
+		}
+		if (turntableCells.count(position))
+		{
+			return SideNorth | SideEast | SideSouth | SideWest;
 		}
 		auto cell = grid.find(position);
 		if (cell == grid.end() || !cell->second)
@@ -2473,7 +2502,7 @@ namespace Import
 									orientation == trackOrientations.end() ? OrientationRight : orientation->second));
 							}
 						}
-						continue;
+						// accessories and signals drawn on the track were moved next to it, they are still part of the route
 					}
 					auto items = cellItems.find(position);
 					if (items == cellItems.end())
@@ -3553,9 +3582,30 @@ namespace Import
 				result.messages.push_back("Turntable " + name + " skipped: already exists");
 				++result.skipped;
 			}
+			turntableCells.insert(CellPosition(list.front()->x, list.front()->y));
 			for (auto& position : positions)
 			{
 				cellItems[CellPosition(position.first->x, position.first->y)] = { { ObjectTypeTurntable, name, 'X', position.second, false } };
+			}
+			// further connections drawn apart from the turntable (e.g. at the edge of the turntable pit) become track pieces
+			for (auto& position : positions)
+			{
+				const PlanEntry& entry = *position.first;
+				if (entry.x == list.front()->x && entry.y == list.front()->y)
+				{
+					continue;
+				}
+				unsigned int line = LineThrough(entry);
+				if (line == SideNone)
+				{
+					const bool horizontal = (NeighbourSides(CellPosition(entry.x + 1, entry.y)) & SideWest) || (NeighbourSides(CellPosition(entry.x - 1, entry.y)) & SideEast);
+					const bool vertical = (NeighbourSides(CellPosition(entry.x, entry.y + 1)) & SideNorth) || (NeighbourSides(CellPosition(entry.x, entry.y - 1)) & SideSouth);
+					line = horizontal ? (SideEast | SideWest) : (vertical ? (SideNorth | SideSouth) : SideNone);
+				}
+				if (line != SideNone)
+				{
+					AddTrackFillCell(entry, line);
+				}
 			}
 			result.checks.push_back("Turntable " + name + ": address " + to_string(firstAddress) + " is used for position 1, the positions are derived from the addresses of the connections ("
 				+ positionText + "), check them with the turntable decoder");
