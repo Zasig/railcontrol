@@ -69,6 +69,8 @@ namespace Import
 			}
 
 			static std::string Cp1252ToUtf8(const uint8_t* data, const size_t length);
+			// reverse of Cp1252ToUtf8, gives back the raw bytes of a Jet3 text field
+			static std::string Utf8ToCp1252(const std::string& text);
 
 		private:
 			struct Column

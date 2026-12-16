@@ -94,9 +94,21 @@ namespace Import
 			// Maps the Win-Digipet decoder code to a protocol family
 			static bool IsDccDecoder(const std::string& decoder, const std::string& decoderText, const Address address);
 
-			// Win-Digipet has no propulsion and train type, they are derived from the description (e.g. "Diesellok")
+			// Fallback when the vehicle type of the vehicle matrix is unknown: propulsion and train type are
+			// derived from the description (e.g. "Diesellok")
 			static Propulsion LocoPropulsion(const std::string& description);
 			static TrainType LocoTrainType(const std::string& description);
+
+			// Win-Digipet vehicle matrix (MatrixTexte.DAT): 4 columns (vehicle type, train type, length, epoch)
+			// with 10 user defined texts each. Unused entries are empty or "??".
+			static constexpr unsigned int MatrixColumns = 4;
+			static constexpr unsigned int MatrixEntries = 10;
+			static std::vector<std::string> DefaultMatrixTexts();
+			// propulsion of a vehicle type text, PropulsionUnknown for unused entries, PropulsionOther for e.g. "Auto"
+			static Propulsion MatrixTypePropulsion(const std::string& text);
+			// the 4 groups of 4 decimal digits of LokTyp ("0004003200010008"), each a bitmask (entry n is 2^(n-1))
+			static std::vector<unsigned int> ParseLokTyp(const std::string& lokTyp);
+			static std::string PropulsionText(const Propulsion propulsion);
 
 		private:
 			struct PlanEntry
@@ -168,7 +180,17 @@ namespace Import
 				int destinationContact;
 				int reducedContact;
 				std::vector<RouteCell> cells;
+				Propulsion propulsion = PropulsionAll; // from the vehicle type column of the vehicle matrix (NurLokTyp)
+				std::string matrixNote; // imported vehicle matrix restriction for the report, empty if none
 			};
+
+			// reads MatrixTexte.DAT, the default texts of Win-Digipet if it is missing
+			void LoadMatrixTexts(const ZipArchive& zip, Result& result);
+			// vehicle matrix of a route (field NurLokTyp, "NO" or 6 raw bytes): sets the propulsion of the route,
+			// reports restrictions that can not be imported
+			void ParseRouteMatrix(const std::string& nurLokTyp, RouteData& route, Result& result) const;
+			// names of the set entries of a matrix column
+			std::string MatrixEntryNames(const unsigned int column, const unsigned int mask) const;
 
 			void ImportLocos(const ZipArchive& zip, const Options& options, Result& result);
 			// Win-Digipet Traktionen with at least two locos as multiple units, needs the imported locos
@@ -258,6 +280,7 @@ namespace Import
 			std::vector<PlannedTrack> plannedTracks;
 			std::map<CellPosition,size_t> trackCells; // cell -> index in plannedTracks
 			std::vector<RouteData> routes;
+			std::vector<std::string> matrixTexts; // MatrixColumns * MatrixEntries texts of the vehicle matrix
 			std::map<int,std::string> feedbackTracks; // contact drawn on several tracks -> the track linked to its feedback
 			// Win-Digipet route ID -> names and destination contacts of the RailControl routes (a split route has two)
 			std::map<int,std::vector<std::pair<std::string,int>>> importedRoutes;

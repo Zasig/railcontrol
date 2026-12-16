@@ -303,6 +303,7 @@ namespace Import
 			return false;
 		}
 		accessoryProtocol = ChooseAccessoryProtocol(options.controlId);
+		LoadMatrixTexts(zip, result);
 		if (options.locos)
 		{
 			ImportLocos(zip, options, result);
@@ -344,6 +345,7 @@ namespace Import
 		}
 		set<string> usedNames;
 		string unknownPropulsion;
+		string locoPropulsions;
 		string wagons;
 		const unsigned int locosBefore = result.locosCreated;
 		for (size_t row = 0; row < table.rows.size(); ++row)
@@ -392,7 +394,26 @@ namespace Import
 			config.SetReducedSpeed(DefaultReducedSpeed);
 			config.SetCreepingSpeed(DefaultCreepingSpeed);
 			config.SetFunctionStates(ParseFunctions(table.Get(row, "Sonderfunktionen"), true));
-			const Propulsion propulsion = LocoPropulsion(description);
+			// propulsion from the vehicle type (first column of the vehicle matrix), else from the description
+			Propulsion propulsion = PropulsionUnknown;
+			string typeText;
+			const unsigned int typeMask = ParseLokTyp(table.Get(row, "LokTyp"))[0];
+			for (unsigned int entry = 0; entry < MatrixEntries; ++entry)
+			{
+				if ((typeMask & (1u << entry)) == 0)
+				{
+					continue;
+				}
+				typeText = matrixTexts[entry];
+				propulsion = MatrixTypePropulsion(typeText);
+				break;
+			}
+			if (propulsion == PropulsionUnknown)
+			{
+				propulsion = LocoPropulsion(description);
+				typeText = "description \"" + description + "\"";
+			}
+			locoPropulsions += (locoPropulsions.empty() ? "" : ", ") + name + " = " + typeText + ": " + PropulsionText(propulsion);
 			config.SetPropulsion(propulsion);
 			config.SetTrainType(LocoTrainType(description));
 			// Win-Digipet lets every train change its direction of travel, RailControl only push-pull trains
@@ -412,8 +433,10 @@ namespace Import
 		}
 		if (result.locosCreated > locosBefore)
 		{
-			result.checks.push_back("Locos: train type (passenger or cargo local train) and propulsion are derived from the description,"
-				" Win-Digipet does not know them. Routes are only used by locos with a matching train type.");
+			result.checks.push_back("Locos: the propulsion is taken from the vehicle type of the Win-Digipet vehicle matrix (from the description"
+				" if the type is unknown), the train type (passenger or cargo local train) is derived from the description."
+				" Routes are only used by locos with a matching propulsion and train type.");
+			result.checks.push_back("Locos, propulsion: " + locoPropulsions);
 			result.checks.push_back("Locos: all locos are imported as push-pull trains because Win-Digipet routes may change the direction of travel."
 				" Clear this for locos that must not reverse with a train.");
 		}
@@ -466,7 +489,7 @@ namespace Import
 		{
 			return PropulsionDiesel;
 		}
-		if (text.find("dampf") != string::npos)
+		if (text.find("dampf") != string::npos || text.find("tender") != string::npos)
 		{
 			return PropulsionSteam;
 		}
@@ -479,6 +502,196 @@ namespace Import
 			return PropulsionElectric;
 		}
 		return PropulsionUnknown;
+	}
+
+	vector<string> WinDigipetImport::DefaultMatrixTexts()
+	{
+		// texts of a new Win-Digipet 2021 project
+		return {
+			"Schlepptender", "Tender-Dampf", "E-Lok", "Diesellok", "Dampf-Triebw.", "Diesel-Triebw.", "Elektro-Triebw.",
+			"Dampf-Rangier.", "Diesel-Rangier.", "Auto",
+			"IC/ICE", "IC Wendezug", "Interregio", "IR Wendezug", "Regionalbahn", "RB Wendezug", "S-Bahn", "Güter", "Zubringer", "Bauzug",
+			"Einzelfahrzeug", "Extrem kurz", "Sehr kurz", "Kurz", "Mittel", "Halblang", "Lang", "Sehr lang", "Extrem lang", "Mega lang",
+			"Epoche I", "Epoche II", "Epoche III", "Epoche IV", "Epoche V", "Epoche VI", "??", "??", "??", "??"
+		};
+	}
+
+	Propulsion WinDigipetImport::MatrixTypePropulsion(const string& text)
+	{
+		const string trimmed = Trim(text);
+		if (trimmed.empty() || trimmed == "??")
+		{
+			return PropulsionUnknown;
+		}
+		const Propulsion propulsion = LocoPropulsion(trimmed);
+		return propulsion == PropulsionUnknown ? PropulsionOther : propulsion;
+	}
+
+	vector<unsigned int> WinDigipetImport::ParseLokTyp(const string& lokTyp)
+	{
+		vector<unsigned int> masks(MatrixColumns, 0);
+		const string text = Trim(lokTyp);
+		for (unsigned int column = 0; column < MatrixColumns && (column + 1) * 4 <= text.size(); ++column)
+		{
+			masks[column] = static_cast<unsigned int>(ToInt(text.substr(column * 4, 4)));
+		}
+		return masks;
+	}
+
+	string WinDigipetImport::PropulsionText(const Propulsion propulsion)
+	{
+		static const vector<std::pair<Propulsion,string>> names =
+		{
+			{ PropulsionSteam, "steam" }, { PropulsionDiesel, "diesel" }, { PropulsionGas, "gas" }, { PropulsionElectric, "electric" },
+			{ PropulsionHydrogen, "hydrogen" }, { PropulsionAccu, "accu" }, { PropulsionOther, "other" }
+		};
+		string text;
+		for (auto& name : names)
+		{
+			if (propulsion & name.first)
+			{
+				text += (text.empty() ? "" : "/") + name.second;
+			}
+		}
+		return text.empty() ? "unknown" : text;
+	}
+
+	void WinDigipetImport::LoadMatrixTexts(const ZipArchive& zip, Result& result)
+	{
+		matrixTexts = DefaultMatrixTexts();
+		string data;
+		string error;
+		if (!zip.Find("MatrixTexte.DAT") || !zip.Extract("MatrixTexte.DAT", data, error))
+		{
+			result.checks.push_back("MatrixTexte.DAT not found, the vehicle types of a new Win-Digipet project are assumed"
+				" (Schlepptender, Tender-Dampf, E-Lok, Diesellok, ...)");
+			return;
+		}
+		const string text = JetDatabase::Cp1252ToUtf8(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+		vector<string> lines;
+		size_t start = 0;
+		while (start <= text.size() && lines.size() < MatrixColumns * MatrixEntries)
+		{
+			size_t end = text.find('\n', start);
+			if (end == string::npos)
+			{
+				end = text.size();
+			}
+			string line = text.substr(start, end - start);
+			if (!line.empty() && line.back() == '\r')
+			{
+				line.pop_back();
+			}
+			lines.push_back(Trim(line));
+			start = end + 1;
+		}
+		if (lines.size() < MatrixColumns * MatrixEntries)
+		{
+			result.checks.push_back("MatrixTexte.DAT has only " + to_string(lines.size()) + " lines, the missing vehicle matrix texts are taken"
+				" from a new Win-Digipet project");
+		}
+		for (size_t i = 0; i < lines.size(); ++i)
+		{
+			matrixTexts[i] = lines[i];
+		}
+	}
+
+	string WinDigipetImport::MatrixEntryNames(const unsigned int column, const unsigned int mask) const
+	{
+		string names;
+		for (unsigned int entry = 0; entry < MatrixEntries; ++entry)
+		{
+			if (mask & (1u << entry))
+			{
+				const string& text = matrixTexts[column * MatrixEntries + entry];
+				names += (names.empty() ? "" : ", ") + (text.empty() ? "entry " + to_string(entry + 1) : text);
+			}
+		}
+		return names.empty() ? "none" : names;
+	}
+
+	void WinDigipetImport::ParseRouteMatrix(const string& nurLokTyp, RouteData& route, Result& result) const
+	{
+		route.propulsion = PropulsionAll;
+		route.matrixNote.clear();
+		if (nurLokTyp.empty() || nurLokTyp == "NO")
+		{
+			return;
+		}
+		// Assumed layout of the 6 raw bytes (not confirmed by Win-Digipet documentation):
+		// bytes 0-1 vehicle type, bytes 2-3 train type (little endian bitmasks, entry n is 2^(n-1)), byte 4 length, byte 5 epoch.
+		// Everything allowed is FF FF FF FF 7F 7F.
+		const string bytes = JetDatabase::Utf8ToCp1252(nurLokTyp);
+		string hex;
+		for (unsigned char c : bytes)
+		{
+			static const char digits[] = "0123456789ABCDEF";
+			hex += (hex.empty() ? "" : " ") + string(1, digits[c >> 4]) + digits[c & 0x0F];
+		}
+		if (bytes.size() < 6)
+		{
+			result.messages.push_back("Route " + route.name + ": vehicle matrix restriction (NurLokTyp " + hex + ") has an unknown format, not imported");
+			return;
+		}
+		auto byteAt = [&bytes](const size_t index) { return static_cast<unsigned int>(static_cast<unsigned char>(bytes[index])); };
+		const unsigned int allEntries = (1u << MatrixEntries) - 1;
+		const unsigned int typeMask = (byteAt(0) | (byteAt(1) << 8)) & allEntries;
+		const unsigned int trainMask = (byteAt(2) | (byteAt(3) << 8)) & allEntries;
+
+		// vehicle type -> propulsion of the route: the union of the propulsions of the allowed types
+		unsigned int usedTypes = 0;
+		unsigned int allowed = 0;
+		unsigned int forbidden = 0;
+		for (unsigned int entry = 0; entry < MatrixEntries; ++entry)
+		{
+			const Propulsion propulsion = MatrixTypePropulsion(matrixTexts[entry]);
+			if (propulsion == PropulsionUnknown)
+			{
+				continue;
+			}
+			usedTypes |= 1u << entry;
+			if (typeMask & (1u << entry))
+			{
+				allowed |= propulsion;
+			}
+			else
+			{
+				forbidden |= propulsion;
+			}
+		}
+		if ((typeMask & usedTypes) != usedTypes)
+		{
+			route.propulsion = static_cast<Propulsion>(allowed);
+			route.matrixNote = "Route " + route.name + ": only vehicle types " + MatrixEntryNames(0, typeMask & usedTypes)
+				+ " (NurLokTyp " + hex + "): allowed propulsion " + PropulsionText(route.propulsion);
+			const unsigned int mixed = allowed & forbidden;
+			if (mixed)
+			{
+				unsigned int mixedTypes = 0;
+				for (unsigned int entry = 0; entry < MatrixEntries; ++entry)
+				{
+					if ((usedTypes & ~typeMask & (1u << entry)) && (MatrixTypePropulsion(matrixTexts[entry]) & mixed))
+					{
+						mixedTypes |= 1u << entry;
+					}
+				}
+				route.matrixNote += "; the forbidden types " + MatrixEntryNames(0, mixedTypes)
+					+ " can still use it, RailControl distinguishes only the propulsion (" + PropulsionText(static_cast<Propulsion>(mixed)) + ")";
+			}
+			if (allowed == 0)
+			{
+				route.matrixNote += "; no vehicle type allowed, only locos with unknown propulsion can use it";
+			}
+		}
+		if (trainMask != allEntries || byteAt(4) != 0x7F || byteAt(5) != 0x7F)
+		{
+			string note = "Route " + route.name + ": vehicle matrix restriction by train type, length or epoch not imported (NurLokTyp " + hex;
+			if (trainMask != allEntries)
+			{
+				note += ", train types probably " + MatrixEntryNames(1, trainMask);
+			}
+			result.messages.push_back(note + ")");
+		}
 	}
 
 	TrainType WinDigipetImport::LocoTrainType(const string& description)
@@ -1441,6 +1654,25 @@ namespace Import
 				cell.start = (ToInt(parts[6]) == 1);
 				route.cells.push_back(cell);
 			}
+			ParseRouteMatrix(table.Get(row, "NurLokTyp"), route, result);
+			// Reserve1 starts with three Win-Digipet loco IDs, probably the individual vehicles that are locked
+			// or exclusively allowed for this route (meaning not confirmed)
+			const vector<string> reserve = Split(table.Get(row, "Reserve1"), '/');
+			string vehicles;
+			for (size_t i = 0; i < reserve.size() && i < 3; ++i)
+			{
+				const int locoId = ToInt(reserve[i]);
+				if (locoId <= 0)
+				{
+					continue;
+				}
+				auto loco = locoNamesById.find(locoId);
+				vehicles += (vehicles.empty() ? "" : ", ") + (loco == locoNamesById.end() ? "Win-Digipet loco " + to_string(locoId) : loco->second);
+			}
+			if (!vehicles.empty())
+			{
+				result.messages.push_back("Route " + route.name + ": restriction to or against individual vehicles (" + vehicles + ") not imported");
+			}
 			routes.push_back(route);
 		}
 	}
@@ -1937,6 +2169,7 @@ namespace Import
 		const map<string,DataModel::Turntable*> turntables = manager.TurntableListByName();
 		importedRoutes.clear();
 		routeStartContacts.clear();
+		bool matrixReported = false;
 		for (auto& route : SplitReversingRoutes(result))
 		{
 			importedRoutes[route.id].push_back(std::make_pair(route.name, route.destinationContact));
@@ -2190,7 +2423,7 @@ namespace Import
 
 			string saveResult;
 			if (!manager.RouteSave(RouteNone, route.name, DataModel::Route::DefaultDelay, DataModel::Route::PushpullTypeBoth,
-				PropulsionAll, TrainTypeAll, 0, 0, relationsAtLock, noRelations, noRelations,
+				route.propulsion, TrainTypeAll, 0, 0, relationsAtLock, noRelations, noRelations,
 				DataModel::LayoutItem::VisibleNo, 0, 0, LayerUndeletable,
 				(automode && feedbackStop != FeedbackNone) ? AutomodeYes : AutomodeNo,
 				fromTrack, fromOrientation, toTrack, toOrientation, speed,
@@ -2205,6 +2438,17 @@ namespace Import
 				continue;
 			}
 			++result.routesCreated;
+			if (!route.matrixNote.empty())
+			{
+				if (!matrixReported)
+				{
+					result.checks.push_back("Routes with vehicle type restriction (Win-Digipet vehicle matrix, NurLokTyp): the byte layout is"
+						" not documented and only assumed, check each route below. RailControl only checks the propulsion,"
+						" locos with unknown propulsion use every route.");
+					matrixReported = true;
+				}
+				result.checks.push_back(route.matrixNote);
+			}
 			if (reverses)
 			{
 				result.checks.push_back("Route " + route.name + ": the train changes its direction within the route at contact RM "

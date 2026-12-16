@@ -762,6 +762,61 @@ namespace Import
 		return out;
 	}
 
+	string JetDatabase::Utf8ToCp1252(const string& text)
+	{
+		static const uint16_t table[32] =
+		{
+			0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+			0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+			0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+			0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
+		};
+		string out;
+		out.reserve(text.size());
+		for (size_t i = 0; i < text.size(); )
+		{
+			const uint8_t c = static_cast<uint8_t>(text[i]);
+			uint32_t code = c;
+			size_t length = 1;
+			if (c >= 0xF0)
+			{
+				code = c & 0x07;
+				length = 4;
+			}
+			else if (c >= 0xE0)
+			{
+				code = c & 0x0F;
+				length = 3;
+			}
+			else if (c >= 0xC0)
+			{
+				code = c & 0x1F;
+				length = 2;
+			}
+			for (size_t k = 1; k < length && i + k < text.size(); ++k)
+			{
+				code = (code << 6) | (static_cast<uint8_t>(text[i + k]) & 0x3F);
+			}
+			i += length;
+			if (code < 0x80 || (code >= 0xA0 && code < 0x100))
+			{
+				out.push_back(static_cast<char>(code));
+				continue;
+			}
+			char byte = '?';
+			for (unsigned int k = 0; k < 32; ++k)
+			{
+				if (table[k] == code)
+				{
+					byte = static_cast<char>(0x80 + k);
+					break;
+				}
+			}
+			out.push_back(byte);
+		}
+		return out;
+	}
+
 	string JetDatabase::Ucs2ToUtf8(const uint8_t* text, const size_t length)
 	{
 		string out;
