@@ -251,6 +251,12 @@ namespace Import
 
 			// connections of a straight line through a non track cell (both opposite neighbours connect to it), SideNone otherwise
 			unsigned int LineThrough(const PlanEntry& entry) const;
+			// sides a cell connects to: the connections of a track, the entry, straight and diverging side of a turnout
+			unsigned int NeighbourSides(const CellPosition& position) const;
+			// a track may be interrupted by empty cells or symbols without address (e.g. covered by a long label):
+			// adds track entries for gaps of up to MaxGapCells cells between two track ends pointing at each other
+			void FillTrackGaps(std::vector<PlanEntry>& entries);
+			static constexpr int MaxGapCells = 4;
 			// free cell next to the given cell for an item that is moved away from a track
 			CellPosition FreeNeighbour(const PlanEntry& entry, const unsigned int line);
 

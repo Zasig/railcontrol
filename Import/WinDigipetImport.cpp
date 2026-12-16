@@ -866,6 +866,7 @@ namespace Import
 			return;
 		}
 		CalculateConnections(entries);
+		FillTrackGaps(entries);
 
 		if (options.accessories)
 		{
@@ -1137,15 +1138,103 @@ namespace Import
 			const CellPosition second(entry.x + (horizontal ? 1 : 0), entry.y + (horizontal ? 0 : 1));
 			const unsigned int firstSide = horizontal ? SideEast : SideSouth;
 			const unsigned int secondSide = horizontal ? SideWest : SideNorth;
-			auto firstConnections = connections.find(first);
-			auto secondConnections = connections.find(second);
-			if (firstConnections != connections.end() && (firstConnections->second & firstSide)
-				&& secondConnections != connections.end() && (secondConnections->second & secondSide))
+			if ((NeighbourSides(first) & firstSide) && (NeighbourSides(second) & secondSide))
 			{
 				return line;
 			}
 		}
 		return SideNone;
+	}
+
+	unsigned int WinDigipetImport::NeighbourSides(const CellPosition& position) const
+	{
+		auto connection = connections.find(position);
+		if (connection != connections.end())
+		{
+			return connection->second;
+		}
+		auto cell = grid.find(position);
+		if (cell == grid.end() || !cell->second)
+		{
+			return SideNone;
+		}
+		const PlanEntry& entry = *cell->second;
+		if (entry.type != 'W' && entry.type != 'G' && entry.type != 'D')
+		{
+			return SideNone;
+		}
+		unsigned int entrySide;
+		unsigned int branchSide;
+		SwitchSides(entry, entrySide, branchSide);
+		return entrySide | Opposite(entrySide) | branchSide;
+	}
+
+	void WinDigipetImport::FillTrackGaps(vector<PlanEntry>& entries)
+	{
+		// cells of a gap: empty or a symbol without address that is no track
+		auto isGapCell = [this](const CellPosition& position)
+		{
+			if (NeighbourSides(position) != SideNone)
+			{
+				return false;
+			}
+			auto cell = grid.find(position);
+			return cell == grid.end() || !cell->second || (cell->second->address1 <= 0 && !IsTrackCell(*cell->second));
+		};
+		vector<std::pair<CellPosition,unsigned int>> gapCells;
+		for (auto& connection : connections)
+		{
+			const CellPosition& start = connection.first;
+			for (unsigned int direction : { static_cast<unsigned int>(SideEast), static_cast<unsigned int>(SideSouth) })
+			{
+				if ((connection.second & direction) == 0)
+				{
+					continue;
+				}
+				const int dx = (direction == SideEast) ? 1 : 0;
+				const int dy = (direction == SideSouth) ? 1 : 0;
+				vector<CellPosition> gap;
+				for (int step = 1; step <= MaxGapCells + 1; ++step)
+				{
+					const CellPosition position(start.first + step * dx, start.second + step * dy);
+					if (isGapCell(position))
+					{
+						gap.push_back(position);
+						continue;
+					}
+					if (!gap.empty() && gap.size() <= static_cast<size_t>(MaxGapCells) && (NeighbourSides(position) & Opposite(direction)))
+					{
+						for (auto& cell : gap)
+						{
+							gapCells.push_back({ cell, direction | Opposite(direction) });
+						}
+					}
+					break;
+				}
+			}
+		}
+		if (gapCells.empty())
+		{
+			return;
+		}
+		for (auto& gapCell : gapCells)
+		{
+			if (grid.count(gapCell.first))
+			{
+				continue;
+			}
+			PlanEntry entry = { ' ', 0, 0, 0, gapCell.first.first, gapCell.first.second, 0, 0, 0, "", 0 };
+			entries.push_back(entry);
+		}
+		CalculateConnections(entries);
+		for (auto& gapCell : gapCells)
+		{
+			auto cell = grid.find(gapCell.first);
+			if (cell != grid.end() && cell->second)
+			{
+				AddTrackFillCell(*cell->second, gapCell.second);
+			}
+		}
 	}
 
 	WinDigipetImport::CellPosition WinDigipetImport::FreeNeighbour(const PlanEntry& entry, const unsigned int line)
@@ -1168,7 +1257,14 @@ namespace Import
 		candidates.push_back(CellPosition(entry.x - 1, entry.y + 1));
 		for (auto& candidate : candidates)
 		{
-			if (candidate.first < 0 || candidate.second < 0 || grid.count(candidate) || movedCells.count(candidate))
+			if (candidate.first < 0 || candidate.second < 0 || movedCells.count(candidate)
+				|| connections.count(candidate) || trackFillCells.count(candidate))
+			{
+				continue;
+			}
+			// decoration without address (e.g. a platform or a label) is not imported and does not block the cell
+			auto cell = grid.find(candidate);
+			if (cell != grid.end() && cell->second && (cell->second->address1 > 0 || IsTrackCell(*cell->second)))
 			{
 				continue;
 			}
