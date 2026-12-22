@@ -119,6 +119,14 @@ namespace Import
 			}
 		}
 
+		// Win-Digipet writes the name of a traction with and without spaces ("RE3TW", "RE3 TW")
+		string TractionKey(const string& name)
+		{
+			string key = ToLower(name);
+			key.erase(std::remove(key.begin(), key.end(), ' '), key.end());
+			return key;
+		}
+
 		bool Contains(const string& haystack, const char* needle)
 		{
 			return haystack.find(needle) != string::npos;
@@ -320,6 +328,8 @@ namespace Import
 		}
 		wdpProfiles.clear();
 		routeStartContacts.clear();
+		tractionNames.clear();
+		journeyNames.clear();
 		importedRoutes.clear();
 		locoNamesById.clear();
 		locoNamesByAddress.clear();
@@ -518,6 +528,7 @@ namespace Import
 			+ to_string(result.turntablesCreated) + " turntables, "
 			+ to_string(result.journeysCreated) + " journeys, "
 			+ to_string(result.macrosCreated) + " macros, "
+			+ to_string(result.timetablesCreated) + " timetables, "
 			+ to_string(result.profilesCreated) + " driving profiles; "
 			+ to_string(result.skipped) + " skipped\n";
 		report += "\nPlease check (" + to_string(result.checks.size()) + "):\n";
@@ -1128,6 +1139,7 @@ namespace Import
 		{
 			ImportRoutes(result);
 			ImportJourneys(zip, result);
+			ImportTimetables(zip, result);
 		}
 		grid.clear();
 		connections.clear();
@@ -2783,6 +2795,11 @@ namespace Import
 			// a multiple unit needs two locos, a train one loco and wagons
 			if (locos.empty() || (locos.size() < 2 && wagonIds.empty()))
 			{
+				if (!locos.empty())
+				{
+					// timetables use the name of the traction for the loco
+					tractionNames[TractionKey(name)] = leadName;
+				}
 				result.messages.push_back("Traction " + name + " skipped: " + to_string(locos.size()) + " loco and "
 					+ to_string(wagonIds.size()) + " wagons, a train needs a loco and wagons, a multiple unit two locos");
 				++result.skipped;
@@ -2794,6 +2811,7 @@ namespace Import
 			{
 				unitName += " (Zug)";
 			}
+			tractionNames[TractionKey(name)] = unitName;
 			if (existing.count(unitName))
 			{
 				++result.skipped;
@@ -2887,6 +2905,7 @@ namespace Import
 			{
 				name = "Journey " + table.Get(row, "ZF_ID");
 			}
+			journeyNames[ToInt(table.Get(row, "ZF_ID"))] = name;
 			if (existingJourneys.count(name))
 			{
 				++result.skipped;
@@ -3010,6 +3029,635 @@ namespace Import
 				result.checks.push_back("Journey " + name + ": stop times are taken as seconds");
 			}
 		}
+	}
+
+	void WinDigipetImport::ImportTimetables(const ZipArchive& zip, Result& result)
+	{
+		const string extension = ".fam";
+		// file names without folder, the ZIP archive may contain backslashes
+		map<string,const ZipArchive::Entry*> files;
+		vector<string> containers;
+		for (auto& zipEntry : zip.GetEntries())
+		{
+			const size_t separator = zipEntry.name.find_last_of("/\\");
+			const string fileName = separator == string::npos ? zipEntry.name : zipEntry.name.substr(separator + 1);
+			const string lowerName = ToLower(fileName);
+			if (lowerName.size() > extension.size() && lowerName.compare(lowerName.size() - extension.size(), extension.size(), extension) == 0)
+			{
+				files[fileName.substr(0, fileName.size() - extension.size())] = &zipEntry;
+			}
+			else if (lowerName.compare(0, 4, "fam_") == 0)
+			{
+				string data;
+				string error;
+				if (!zip.Extract(zipEntry, data, error))
+				{
+					result.messages.push_back(fileName + ": " + error);
+					continue;
+				}
+				containers.push_back(JetDatabase::Cp1252ToUtf8(reinterpret_cast<const uint8_t*>(data.data()), data.size()));
+			}
+		}
+
+		map<string,vector<TimetableLine>> timetableLines;
+		for (auto& file : files)
+		{
+			string data;
+			string error;
+			if (!zip.Extract(*file.second, data, error))
+			{
+				result.messages.push_back("Timetable " + file.first + ": " + error);
+				continue;
+			}
+			vector<TimetableLine> lines = ParseTimetable(JetDatabase::Cp1252ToUtf8(reinterpret_cast<const uint8_t*>(data.data()), data.size()));
+			if (!lines.empty())
+			{
+				timetableLines[file.first] = lines;
+			}
+		}
+
+		for (auto& file : timetableLines)
+		{
+			ImportTimetable(file.first, { &file.second }, result);
+		}
+
+		// FAM_<name>.dat: "<name>.FAM|<file>.FAM|<file>.FAM" if a timetable opens other timetables together with itself
+		for (auto& container : containers)
+		{
+			for (auto& line : Split(container, '\n'))
+			{
+				vector<string> names;
+				for (auto& name : Split(Trim(line), '|'))
+				{
+					if (name.size() > extension.size() && ToLower(name.substr(name.size() - extension.size())) == extension)
+					{
+						names.push_back(name.substr(0, name.size() - extension.size()));
+					}
+				}
+				if (names.size() < 2)
+				{
+					continue;
+				}
+				string parts;
+				vector<const vector<TimetableLine>*> lines;
+				for (auto& name : names)
+				{
+					auto file = timetableLines.find(name);
+					if (file != timetableLines.end())
+					{
+						lines.push_back(&file->second);
+						parts += (parts.empty() ? "" : ", ") + name;
+					}
+				}
+				if (lines.empty() || timetableLines.count(names.front()))
+				{
+					continue;
+				}
+				if (ImportTimetable(names.front(), lines, result))
+				{
+					result.checks.push_back("Timetable " + names.front() + ": contains the entries of " + parts);
+				}
+			}
+		}
+	}
+
+	vector<WinDigipetImport::TimetableLine> WinDigipetImport::ParseTimetable(const string& text)
+	{
+		// lines with 37 or 77 fields separated by '@'
+		const size_t FieldTime = 0;
+		const size_t FieldFlags = 1;
+		const size_t FieldStart = 2;
+		const size_t FieldRoute = 3;
+		const size_t FieldRouteId = 4;
+		const size_t FieldProfile = 5;
+		const size_t FieldOptions = 8;
+		const size_t FieldFollowUpsFirst = 9;
+		const size_t FieldFollowUpsLast = 28;
+		const size_t FieldId = 32;
+		const size_t FieldLastLoco = 35;
+		// parts of FieldOptions separated by '|'
+		const size_t OptionMatrix = 27;
+		const size_t OptionMacro = 47;
+		const size_t OptionConditions = 74;
+		const size_t OptionStops = 78;
+		const string partSeparator = "\u00A7";
+
+		vector<TimetableLine> lines;
+		for (auto& lineText : Split(text, '\n'))
+		{
+			const vector<string> fields = Split(lineText, '@');
+			if (fields.size() <= FieldId)
+			{
+				continue;
+			}
+			const vector<string> options = Split(fields[FieldOptions], '|');
+			TimetableLine line;
+			line.routeId = ToInt(fields[FieldRouteId]);
+			line.macro = options.size() > OptionMacro ? Trim(options[OptionMacro]) : "";
+			if (line.routeId == 0 && line.macro.find(partSeparator + "P/") == string::npos)
+			{
+				continue; // headline
+			}
+			line.id = ToInt(fields[FieldId]);
+			line.routeText = Trim(fields[FieldRoute]);
+			line.journey = line.routeText.compare(0, 2, "[]") == 0;
+			line.startContact = ToInt(fields[FieldStart]);
+			line.profile = Trim(fields[FieldProfile]);
+
+			const vector<string> flags = Split(fields[FieldFlags], '|');
+			line.flags = flags[0];
+			line.timed = line.flags.find('w') != string::npos;
+			DataModel::Timetable::TimeFromString(Trim(fields[FieldTime]), line.minute);
+			if (flags.size() > 3)
+			{
+				line.weekdays = static_cast<unsigned char>(ToInt(flags[1]) & DataModel::Timetable::EveryDay);
+				const int interval = ToInt(flags[2]); // hhmm
+				line.interval = static_cast<unsigned short>(interval / 100 * 60 + interval % 100);
+				line.count = static_cast<unsigned short>(std::max(ToInt(flags[3]), 1));
+			}
+
+			line.matrix = options.size() > OptionMatrix && Trim(options[OptionMatrix]) != "NO" && !Trim(options[OptionMatrix]).empty();
+			if (options.size() > OptionConditions)
+			{
+				// a group ("G0") with nodes ("N0", "K0") separated by '#'
+				const string& conditions = options[OptionConditions];
+				const vector<string> nodes = Split(conditions, '#');
+				line.conditions = nodes.size() > 1;
+				const string locoNode = "N0" + partSeparator + "G0" + partSeparator + "3/";
+				if (nodes.size() == 2 && nodes[1].compare(0, locoNode.size(), locoNode) == 0)
+				{
+					line.locoName = Trim(Split(nodes[1].substr(locoNode.size()), '/')[0]);
+				}
+			}
+			if (options.size() > OptionStops)
+			{
+				// stops separated by '$', each contact~?~condition~?~stop time in seconds~...
+				for (auto& stopText : Split(options[OptionStops], '$'))
+				{
+					const vector<string> stop = Split(stopText, '~');
+					if (stop.size() < 5 || ToInt(stop[0]) <= 0)
+					{
+						continue;
+					}
+					line.stops[ToInt(stop[0])] = static_cast<Pause>(std::min(std::max(ToInt(stop[4]), 0), 255));
+					line.stopConditions |= stop[2].find('#') != string::npos;
+				}
+			}
+			for (size_t field = FieldFollowUpsFirst; field <= FieldFollowUpsLast; ++field)
+			{
+				// "-> # 31|24||0||"
+				const vector<string> followUp = Split(fields[field], '|');
+				if (followUp.size() > 1 && ToInt(followUp[1]) > 0)
+				{
+					line.followUps.push_back(ToInt(followUp[1]));
+				}
+			}
+			if (fields.size() > FieldLastLoco)
+			{
+				line.lastLoco = Trim(fields[FieldLastLoco].substr(0, fields[FieldLastLoco].find(partSeparator)));
+			}
+			lines.push_back(line);
+		}
+		return lines;
+	}
+
+	MacroID WinDigipetImport::TimetableMacro(const string& text, Result& result, string& unknown)
+	{
+		// "M0", "P/060/016/628/609/1/1622/0" (x, y, symbol, address, state, ...), "00001" separated by a paragraph sign
+		vector<std::pair<DataModel::ObjectIdentifier,DataModel::Relation::Data>> states;
+		string name;
+		for (auto& part : Split(text, '\xA7'))
+		{
+			// the paragraph sign has two bytes in UTF-8, the first one is still at the end of the part
+			const vector<string> fields = Split(part, '/');
+			if (fields.size() < 6 || fields[0] != "P")
+			{
+				continue;
+			}
+			const int state = ToInt(fields[5]);
+			const string position = to_string(ToInt(fields[1])) + "/" + to_string(ToInt(fields[2]));
+			auto items = cellItems.find(CellPosition(ToInt(fields[1]), ToInt(fields[2])));
+			bool found = false;
+			if (items != cellItems.end())
+			{
+				for (auto& item : items->second)
+				{
+					if (item.type != ObjectTypeAccessory)
+					{
+						continue;
+					}
+					auto accessories = manager.AccessoryConfigByName();
+					auto accessory = accessories.find(item.name);
+					if (accessory == accessories.end())
+					{
+						continue;
+					}
+					const bool on = state == 2;
+					states.push_back(std::make_pair(accessory->second.GetObjectIdentifier(),
+						static_cast<DataModel::Relation::Data>(on ? DataModel::AccessoryStateOn : DataModel::AccessoryStateOff)));
+					name += (name.empty() ? "" : ", ") + item.name + (on ? " on" : " off");
+					found = true;
+					break;
+				}
+			}
+			if (!found)
+			{
+				unknown += (unknown.empty() ? "" : ", ") + position;
+			}
+		}
+		if (states.empty())
+		{
+			return MacroNone;
+		}
+		const map<string,DataModel::Macro*> existingMacros = manager.MacroListByName();
+		auto existing = existingMacros.find(name);
+		if (existing != existingMacros.end())
+		{
+			return existing->second->GetID();
+		}
+		vector<DataModel::Relation*> steps;
+		Priority priority = 1;
+		for (auto& state : states)
+		{
+			steps.push_back(new DataModel::Relation(&manager,
+				DataModel::ObjectIdentifier(ObjectTypeMacro, MacroNone),
+				state.first,
+				DataModel::Relation::RelationTypeMacroStep,
+				priority++,
+				state.second));
+		}
+		string saveResult;
+		if (!manager.MacroSave(MacroNone, name, steps, saveResult))
+		{
+			result.messages.push_back("Macro " + name + ": " + saveResult);
+			return MacroNone;
+		}
+		++result.macrosCreated;
+		result.checks.push_back("Macro " + name + ": created for a timetable, check the state of the accessories");
+		const map<string,DataModel::Macro*> macros = manager.MacroListByName();
+		auto created = macros.find(name);
+		return created == macros.end() ? MacroNone : created->second->GetID();
+	}
+
+	void WinDigipetImport::TimetableJourneyStops(const JourneyID journeyId, const map<int,Pause>& timetableStops, string& notFound, string& different)
+	{
+		DataModel::Journey* journey = manager.GetJourney(journeyId);
+		if (!journey || timetableStops.empty())
+		{
+			return;
+		}
+		const map<string,DataModel::Route*> routeList = manager.RouteListByName();
+		map<RouteID,int> contacts;
+		for (auto& imported : importedRoutes)
+		{
+			for (auto& part : imported.second)
+			{
+				auto route = routeList.find(part.first);
+				if (route != routeList.end())
+				{
+					contacts[route->second->GetID()] = part.second;
+				}
+			}
+		}
+		map<TrackID,Pause> stops = journey->GetStops();
+		bool changed = false;
+		for (auto& stop : timetableStops)
+		{
+			TrackID trackId = TrackNone;
+			for (auto& stage : journey->GetStages())
+			{
+				for (auto routeId : stage)
+				{
+					auto contact = contacts.find(routeId);
+					const DataModel::Route* route = manager.GetRoute(routeId);
+					if (trackId == TrackNone && route && contact != contacts.end() && contact->second == stop.first)
+					{
+						trackId = route->GetToTrack();
+					}
+				}
+			}
+			const string contactText = "RM " + to_string(stop.first);
+			if (trackId == TrackNone)
+			{
+				notFound += (notFound.empty() ? "" : ", ") + contactText;
+				continue;
+			}
+			auto existing = stops.find(trackId);
+			if (existing == stops.end())
+			{
+				stops[trackId] = stop.second;
+				changed = true;
+			}
+			else if (existing->second != stop.second)
+			{
+				different += (different.empty() ? "" : ", ") + contactText;
+			}
+		}
+		if (!changed)
+		{
+			return;
+		}
+		string saveResult;
+		if (!manager.JourneySave(journeyId, journey->GetName(), journey->GetFromTrack(), journey->GetToTrack(),
+			vector<DataModel::Journey::Stage>(journey->GetStages()), stops, saveResult))
+		{
+			notFound += (notFound.empty() ? "" : ", ") + saveResult;
+		}
+	}
+
+	bool WinDigipetImport::ImportTimetable(const string& name, const vector<const vector<TimetableLine>*>& files, Result& result)
+	{
+		const string timetableText = "Timetable " + name;
+		if (manager.TimetableListByName().count(name))
+		{
+			++result.skipped;
+			return false;
+		}
+		const map<string,DataModel::Route*> routeList = manager.RouteListByName();
+		const map<string,DataModel::Journey*> journeyList = manager.JourneyListByName();
+		const map<string,LocoID> locos = manager.LocoIdsByName();
+		const map<string,DataModel::LocoConfig> multipleUnits = manager.MultipleUnitConfigByName();
+
+		auto add = [](string& list, const string& text)
+		{
+			list += (list.empty() ? "" : ", ") + text;
+		};
+		string missing;
+		string noAutomode;
+		string conditions;
+		string matrix;
+		string delays;
+		string profiles;
+		string stopConditions;
+		string lastLocos;
+		string unknownFollowUps;
+		string unknownStops;
+		string differentStops;
+		string unknownMacros;
+		string unknownLocos;
+		string locoEntries;
+
+		vector<DataModel::Timetable::Entry> entries;
+		for (auto lines : files)
+		{
+			struct Imported
+			{
+				const TimetableLine* line;
+				size_t lastEntry;
+				int destinationContact;
+			};
+			vector<Imported> importedLines;
+			map<int,unsigned short> numbers; // Win-Digipet line ID -> number of the first entry of the line
+			map<int,int> startContacts; // Win-Digipet line ID -> start contact
+			for (auto& line : *lines)
+			{
+				const string lineText = line.routeText.empty() ? "macro" : line.routeText;
+				DataModel::Timetable::Entry entry;
+				entry.timed = line.timed;
+				entry.minute = line.timed ? line.minute : 0;
+				entry.weekdays = line.weekdays;
+				entry.interval = line.interval;
+				entry.count = line.count;
+				if (!line.locoName.empty())
+				{
+					auto traction = tractionNames.find(TractionKey(line.locoName));
+					const string locoName = traction == tractionNames.end() ? line.locoName : traction->second;
+					auto loco = locos.find(locoName);
+					auto multipleUnit = multipleUnits.find(locoName);
+					if (loco != locos.end())
+					{
+						entry.loco = DataModel::ObjectIdentifier(ObjectTypeLoco, loco->second);
+					}
+					else if (multipleUnit != multipleUnits.end())
+					{
+						entry.loco = multipleUnit->second.GetObjectIdentifier();
+					}
+					else
+					{
+						add(unknownLocos, lineText + " (" + line.locoName + ")");
+						continue;
+					}
+					add(locoEntries, lineText + " (" + line.locoName + (locoName == line.locoName ? "" : " = " + locoName) + ")");
+				}
+
+				vector<DataModel::Timetable::Entry> lineEntries;
+				int destinationContact = 0;
+				if (line.routeId == 0)
+				{
+					entry.action = DataModel::ObjectIdentifier(ObjectTypeMacro, TimetableMacro(line.macro, result, unknownMacros));
+					if (entry.action.GetObjectID() == MacroNone)
+					{
+						continue;
+					}
+					if (!line.timed)
+					{
+						add(missing, "macro without start time");
+						continue;
+					}
+					lineEntries.push_back(entry);
+				}
+				else if (line.journey)
+				{
+					auto journeyName = journeyNames.find(line.routeId);
+					auto journey = journeyName == journeyNames.end() ? journeyList.end() : journeyList.find(journeyName->second);
+					if (journey == journeyList.end())
+					{
+						add(missing, lineText);
+						continue;
+					}
+					const JourneyID journeyId = journey->second->GetID();
+					TimetableJourneyStops(journeyId, line.stops, unknownStops, differentStops);
+					entry.action = DataModel::ObjectIdentifier(ObjectTypeJourney, journeyId);
+					const size_t separator = line.routeText.find('>');
+					destinationContact = separator == string::npos ? 0 : ToInt(line.routeText.substr(separator + 1));
+					lineEntries.push_back(entry);
+				}
+				else
+				{
+					auto imported = importedRoutes.find(line.routeId);
+					if (imported == importedRoutes.end())
+					{
+						add(missing, lineText);
+						continue;
+					}
+					set<int> usedStops;
+					for (auto& part : imported->second)
+					{
+						auto route = routeList.find(part.first);
+						if (route == routeList.end())
+						{
+							lineEntries.clear();
+							break;
+						}
+						if (route->second->GetAutomode() != AutomodeYes)
+						{
+							add(noAutomode, part.first);
+						}
+						DataModel::Timetable::Entry partEntry = entry;
+						if (!lineEntries.empty())
+						{
+							// only the first part of a split route has a start time
+							partEntry.timed = false;
+							partEntry.minute = 0;
+							partEntry.interval = 0;
+							partEntry.count = 1;
+						}
+						partEntry.action = DataModel::ObjectIdentifier(ObjectTypeRoute, route->second->GetID());
+						destinationContact = part.second;
+						auto stop = line.stops.find(part.second);
+						if (stop != line.stops.end())
+						{
+							partEntry.stop = stop->second;
+							usedStops.insert(stop->first);
+						}
+						lineEntries.push_back(partEntry);
+					}
+					if (lineEntries.empty())
+					{
+						add(missing, lineText);
+						continue;
+					}
+					for (auto& stop : line.stops)
+					{
+						if (!usedStops.count(stop.first))
+						{
+							add(unknownStops, "RM " + to_string(stop.first) + " (" + lineText + ")");
+						}
+					}
+				}
+
+				numbers[line.id] = static_cast<unsigned short>(entries.size() + 1);
+				startContacts[line.id] = line.startContact;
+				for (size_t part = 0; part < lineEntries.size(); ++part)
+				{
+					lineEntries[part].number = static_cast<unsigned short>(entries.size() + 1);
+					if (part + 1 < lineEntries.size())
+					{
+						lineEntries[part].followUps.push_back(static_cast<unsigned short>(entries.size() + 2));
+					}
+					entries.push_back(lineEntries[part]);
+				}
+				importedLines.push_back({ &line, entries.size() - 1, destinationContact });
+
+				if (line.conditions)
+				{
+					if (line.locoName.empty())
+					{
+						add(conditions, lineText);
+					}
+				}
+				if (line.stopConditions && line.locoName.empty())
+				{
+					add(stopConditions, lineText);
+				}
+				if (line.matrix)
+				{
+					add(matrix, lineText);
+				}
+				if (line.flags.find("--") != string::npos)
+				{
+					add(delays, lineText);
+				}
+				if (!line.profile.empty() && line.profile.compare(0, 2, "1 ") != 0)
+				{
+					add(profiles, lineText + " (" + line.profile + ")");
+				}
+				if (!line.lastLoco.empty())
+				{
+					auto traction = tractionNames.find(TractionKey(line.lastLoco));
+					add(lastLocos, lineText + " (" + line.lastLoco + (traction == tractionNames.end() || traction->second == line.lastLoco ? "" : " = " + traction->second) + ")");
+				}
+			}
+
+			for (auto& imported : importedLines)
+			{
+				if (imported.line->followUps.empty())
+				{
+					continue;
+				}
+				// follow-ups that are all possible lines need no restriction
+				size_t possibleLines = 0;
+				for (auto& start : startContacts)
+				{
+					possibleLines += start.second != 0 && start.second == imported.destinationContact;
+				}
+				set<unsigned short> followUps;
+				bool found = true;
+				for (auto id : imported.line->followUps)
+				{
+					auto number = numbers.find(id);
+					if (number == numbers.end())
+					{
+						found = false;
+						continue;
+					}
+					if (startContacts[id] == imported.destinationContact)
+					{
+						followUps.insert(number->second);
+					}
+				}
+				if (!found)
+				{
+					add(unknownFollowUps, imported.line->routeText);
+				}
+				if (!followUps.empty() && followUps.size() < possibleLines)
+				{
+					entries[imported.lastEntry].followUps.assign(followUps.begin(), followUps.end());
+				}
+			}
+		}
+
+		auto report = [&timetableText](vector<string>& list, const string& text, const string& items)
+		{
+			if (!items.empty())
+			{
+				list.push_back(timetableText + ": " + text + ": " + items);
+			}
+		};
+		report(result.messages, "routes and journeys not imported", missing);
+		report(result.messages, "entries with unknown locos not imported", unknownLocos);
+		report(result.messages, "stops not found", unknownStops);
+		report(result.messages, "accessories of macros not found at the positions", unknownMacros);
+		if (entries.empty())
+		{
+			result.messages.push_back(timetableText + " skipped: no imported entry");
+			++result.skipped;
+			return false;
+		}
+
+		bool timed = false;
+		unsigned short startMinute = DataModel::Timetable::MinutesPerDay;
+		for (auto& entry : entries)
+		{
+			if (entry.timed)
+			{
+				timed = true;
+				startMinute = std::min(startMinute, entry.minute);
+			}
+		}
+		// one minute before the first entry
+		startMinute = timed
+			? static_cast<unsigned short>((startMinute + DataModel::Timetable::MinutesPerDay - 1) % DataModel::Timetable::MinutesPerDay)
+			: static_cast<unsigned short>(DataModel::Timetable::DefaultStartMinute);
+		string saveResult;
+		if (!manager.TimetableSave(TimetableNone, name, startMinute, DataModel::Timetable::DefaultFactor, entries, saveResult))
+		{
+			result.messages.push_back(timetableText + ": " + saveResult);
+			++result.skipped;
+			return false;
+		}
+		++result.timetablesCreated;
+		report(result.checks, "routes without automode are not used", noAutomode);
+		report(result.checks, "entries for one loco only", locoEntries);
+		report(result.checks, "conditions are not imported", conditions);
+		report(result.checks, "conditions of stops are not imported", stopConditions);
+		report(result.checks, "the vehicle matrix is not imported", matrix);
+		report(result.checks, "start delays are not imported", delays);
+		report(result.checks, "the entries use the basic driving profile", profiles);
+		report(result.checks, "follow-ups without an imported entry", unknownFollowUps);
+		report(result.checks, "the stops of the journey are kept, they differ from the timetable at", differentStops);
+		report(result.checks, "imported for every loco, last driven in Win-Digipet by", lastLocos);
+		return true;
 	}
 
 	LocoID WinDigipetImport::MacroLoco(const int reference) const

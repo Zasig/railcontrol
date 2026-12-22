@@ -68,6 +68,7 @@ namespace Import
 				unsigned int turntablesCreated = 0;
 				unsigned int journeysCreated = 0;
 				unsigned int macrosCreated = 0;
+				unsigned int timetablesCreated = 0;
 				unsigned int profilesCreated = 0;
 				unsigned int skipped = 0;
 				std::vector<std::string> messages; // items not imported and errors
@@ -189,6 +190,31 @@ namespace Import
 				std::string matrixNote; // imported vehicle matrix restriction for the report, empty if none
 			};
 
+			// line of a Win-Digipet Zugfahrten-Automatik (*.FAM)
+			struct TimetableLine
+			{
+				int id = 0;
+				std::string routeText; // "005>018", journeys "[]030>030"
+				int routeId = 0; // Win-Digipet route or journey ID, 0 for a line that only switches accessories
+				bool journey = false;
+				int startContact = 0;
+				std::string flags;
+				bool timed = false;
+				unsigned short minute = 0;
+				unsigned char weekdays = 0x7F; // bit 0 is Monday
+				unsigned short interval = 0; // minutes
+				unsigned short count = 1;
+				std::string profile;
+				std::string macro;
+				std::string locoName; // condition that allows only this loco
+				bool conditions = false;
+				bool matrix = false;
+				bool stopConditions = false;
+				std::map<int,Pause> stops; // contact -> stop in seconds
+				std::vector<int> followUps; // line IDs
+				std::string lastLoco;
+			};
+
 			// reads MatrixTexte.DAT, the default texts of Win-Digipet if it is missing
 			void LoadMatrixTexts(const ZipArchive& zip, Result& result);
 			// vehicle matrix of a route (field NurLokTyp, "NO" or 6 raw bytes): sets the propulsion of the route,
@@ -225,6 +251,15 @@ namespace Import
 			void MacroLocoSteps(const std::string& field, std::vector<DataModel::Relation*>& steps, Priority& priority, std::string& unknownLocos) const;
 			// Win-Digipet Zugfahrten (route sequences) as journeys, needs the imported routes
 			void ImportJourneys(const ZipArchive& zip, Result& result);
+			// Win-Digipet Zugfahrten-Automatik (*.FAM) as timetables, needs the imported routes and journeys
+			void ImportTimetables(const ZipArchive& zip, Result& result);
+			static std::vector<TimetableLine> ParseTimetable(const std::string& text);
+			// creates one timetable from the lines of one or more files
+			bool ImportTimetable(const std::string& name, const std::vector<const std::vector<TimetableLine>*>& files, Result& result);
+			// macro that switches the accessories of a timetable line
+			MacroID TimetableMacro(const std::string& text, Result& result, std::string& unknown);
+			// adds the stops of a timetable line to the journey
+			void TimetableJourneyStops(const JourneyID journeyId, const std::map<int,Pause>& timetableStops, std::string& notFound, std::string& different);
 			// Win-Digipet Makros as macros
 			void ImportMacros(const ZipArchive& zip, Result& result);
 			LocoID MacroLoco(const int reference) const;
@@ -296,6 +331,8 @@ namespace Import
 			std::map<int,std::string> feedbackTracks; // contact drawn on several tracks -> the track linked to its feedback
 			// Win-Digipet route ID -> names and destination contacts of the RailControl routes (a split route has two)
 			std::map<int,std::vector<std::pair<std::string,int>>> importedRoutes;
+			std::map<std::string,std::string> tractionNames; // Win-Digipet traction without spaces -> RailControl loco or multiple unit
+			std::map<int,std::string> journeyNames; // Win-Digipet journey ID -> RailControl journey name
 			// speed to convert distances of driving profiles into delays, about 60 km/h in H0
 			static constexpr double AssumedSpeedCmPerSecond = 20.0;
 			struct ProfileEvent

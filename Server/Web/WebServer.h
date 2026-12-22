@@ -210,6 +210,7 @@ namespace Server { namespace Web
 				const DataModel::LayoutItem::LayoutPosition posZ) override;
 
 			void TurntableState(const ControlType controlType, const DataModel::Turntable* const turntable) override;
+			void TimetableState(const DataModel::TimetableRunner::Status& status) override;
 			void ProgramValue(const CvNumber cv, const CvValue value) override;
 			void DecoderDataMfx(const Hardware::Protocols::DecoderDataMfx& decoderDataMfx) override;
 

@@ -654,6 +654,10 @@ namespace Server { namespace Web
 				{
 					profile.HandleRowAdd(arguments);
 				}
+				else if (relationType.compare("ttentry") == 0)
+				{
+					timetable.HandleRowAdd(arguments);
+				}
 				else
 				{
 					route.HandleRelationAdd(arguments);
@@ -689,6 +693,7 @@ namespace Server { namespace Web
 			}
 			else if (cmd.compare("stopall") == 0)
 			{
+				manager.TimetableStop();
 				manager.LocoBaseStopAll();
 				ReplyHtmlWithHeaderAndParagraph(Languages::TextSetAllLocosToManualMode);
 			}
@@ -848,6 +853,38 @@ namespace Server { namespace Web
 			else if (cmd.compare("journeydelete") == 0)
 			{
 				journey.HandleJourneyDelete(arguments);
+			}
+			else if (cmd.compare("timetablelist") == 0)
+			{
+				timetable.HandleTimetableList();
+			}
+			else if (cmd.compare("timetableedit") == 0)
+			{
+				timetable.HandleTimetableEdit(arguments);
+			}
+			else if (cmd.compare("timetablesave") == 0)
+			{
+				timetable.HandleTimetableSave(arguments);
+			}
+			else if (cmd.compare("timetableaskdelete") == 0)
+			{
+				timetable.HandleTimetableAskDelete(arguments);
+			}
+			else if (cmd.compare("timetabledelete") == 0)
+			{
+				timetable.HandleTimetableDelete(arguments);
+			}
+			else if (cmd.compare("timetableaskstart") == 0)
+			{
+				timetable.HandleTimetableAskStart(arguments);
+			}
+			else if (cmd.compare("timetablestart") == 0)
+			{
+				timetable.HandleTimetableStart(arguments);
+			}
+			else if (cmd.compare("timetablestop") == 0)
+			{
+				timetable.HandleTimetableStop();
 			}
 			else if (cmd.compare("profilelist") == 0)
 			{
@@ -4792,6 +4829,7 @@ namespace Server { namespace Web
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><circle cx=\"18\" cy=\"18\" r=\"15\" stroke=\"black\" fill=\"none\"/><rect x=\"5\" y=\"15\" width=\"26\" height=\"6\" fill=\"black\"/></svg>", "turntablelist", Languages::TextEditTurntables));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"12,8 28,18 12,28\" fill=\"black\"/><rect x=\"5\" y=\"8\" width=\"4\" height=\"20\" fill=\"black\"/></svg>", "macrolist", Languages::TextEditMacros));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><circle cx=\"7\" cy=\"18\" r=\"4\" fill=\"black\"/><circle cx=\"29\" cy=\"18\" r=\"4\" fill=\"black\"/><polyline points=\"11,18 18,10 18,26 25,18\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/></svg>", "journeylist", Languages::TextEditJourneys));
+		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><circle cx=\"18\" cy=\"18\" r=\"14\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/><polyline points=\"18,8 18,18 25,22\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/></svg>", "timetablelist", Languages::TextEditTimetables));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"1,30 8,30 14,12 24,12 30,24 35,24\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/><polyline points=\"1,34 35,34\" stroke=\"black\" stroke-width=\"1\"/><circle cx=\"14\" cy=\"12\" r=\"2\" fill=\"black\"/><circle cx=\"24\" cy=\"12\" r=\"2\" fill=\"black\"/><circle cx=\"30\" cy=\"24\" r=\"2\" fill=\"black\"/></svg>", "profilelist", Languages::TextEditProfiles));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><text x=\"4\" y=\"22\" fill=\"black\" font-size=\"15\">Text</text></svg>", "textlist", Languages::TextEditTexts));
 		menu.AddChildTag(menuConfig);
@@ -4834,6 +4872,18 @@ namespace Server { namespace Web
 		body.AddChildTag(HtmlTag("div").AddClass("extend_locos").AddId("extend_locos").AddContent("&gt;").AddAttribute("onclick", "extendLocos(); return false;"));
 		body.AddChildTag(HtmlTag("div").AddClass("clock").AddId("clock").AddContent("<object data=\"/clock.svg\" class=\"clock2\" type=\"image/svg+xml\"></object>"));
 		body.AddChildTag(HtmlTag("div").AddClass("status").AddId("status"));
+		{
+			const string timetableText = WebClientTimetable::StatusText(manager.TimetableStatus());
+			HtmlTag timetableState("div");
+			timetableState.AddClass("timetable_state");
+			timetableState.AddId("timetable_state");
+			timetableState.AddContent(timetableText);
+			if (timetableText.empty())
+			{
+				timetableState.AddClass("hidden");
+			}
+			body.AddChildTag(timetableState);
+		}
 		body.AddChildTag(HtmlTag("div").AddClass("popup").AddId("popup"));
 		body.AddChildTag(HtmlTag("div").AddClass("infobox").AddId("infobox"));
 

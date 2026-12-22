@@ -114,7 +114,11 @@ DataModel/Signal.h
 DataModel/Switch.cpp
 DataModel/Switch.h
 DataModel/Text.cpp
+DataModel/Timetable.cpp
+DataModel/TimetableRunner.cpp
 DataModel/Text.h
+DataModel/Timetable.h
+DataModel/TimetableRunner.h
 DataModel/Track.cpp
 DataModel/Track.h
 DataModel/Turntable.cpp
@@ -316,7 +320,9 @@ Server/Web/WebClientSignal.h
 Server/Web/WebClientStatic.cpp
 Server/Web/WebClientStatic.h
 Server/Web/WebClientText.cpp
+Server/Web/WebClientTimetable.cpp
 Server/Web/WebClientText.h
+Server/Web/WebClientTimetable.h
 Server/Web/WebClientTrack.cpp
 Server/Web/WebClientTrack.h
 Server/Web/WebClientTurntable.cpp

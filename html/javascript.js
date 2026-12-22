@@ -1902,6 +1902,16 @@ function dataUpdate(event)
 		var state = argumentMap.get('status');
 		addInfoBox('e', state);
 	}
+	else if (command == 'timetablestate')
+	{
+		var timetableState = document.getElementById('timetable_state');
+		if (timetableState)
+		{
+			var timetableText = argumentMap.get('text');
+			timetableState.textContent = timetableText;
+			timetableState.classList.toggle('hidden', !timetableText);
+		}
+	}
 	else if (command == 'booster')
 	{
 		elementName = 'skip_booster';

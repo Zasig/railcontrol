@@ -45,6 +45,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/WebClientSignal.h"
 #include "Server/Web/WebClientStatic.h"
 #include "Server/Web/WebClientText.h"
+#include "Server/Web/WebClientTimetable.h"
 #include "Server/Web/WebClientTrack.h"
 
 namespace DataModel
@@ -92,6 +93,7 @@ namespace Server { namespace Web
 				turntable(manager, *this),
 				macro(manager, *this, route),
 				journey(manager, *this),
+				timetable(manager, *this),
 				profile(manager, *this),
 				wagon(manager, *this),
 				headOnly(false),
@@ -379,6 +381,7 @@ namespace Server { namespace Web
 			WebClientTurntable turntable;
 			WebClientMacro macro;
 			WebClientJourney journey;
+			WebClientTimetable timetable;
 			WebClientProfile profile;
 			WebClientWagon wagon;
 			bool headOnly;

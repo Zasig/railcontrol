@@ -156,6 +156,18 @@ namespace DataModel
 			objectID = Utils::Integer::StringToInteger(text.substr(5), ObjectNone);
 			return *this;
 		}
+		if (shortText.compare("macro") == 0)
+		{
+			objectType = ObjectTypeMacro;
+			objectID = Utils::Integer::StringToInteger(text.substr(5), ObjectNone);
+			return *this;
+		}
+		if (shortText.compare("wagon") == 0)
+		{
+			objectType = ObjectTypeWagon;
+			objectID = Utils::Integer::StringToInteger(text.substr(5), ObjectNone);
+			return *this;
+		}
 
 		shortText = text.substr(0, 6);
 
@@ -189,6 +201,12 @@ namespace DataModel
 		if (shortText.compare("counter") == 0)
 		{
 			objectType = ObjectTypeCounter;
+			objectID = Utils::Integer::StringToInteger(text.substr(7), ObjectNone);
+			return *this;
+		}
+		if (shortText.compare("journey") == 0)
+		{
+			objectType = ObjectTypeJourney;
 			objectID = Utils::Integer::StringToInteger(text.substr(7), ObjectNone);
 			return *this;
 		}

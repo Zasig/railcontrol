@@ -126,6 +126,13 @@ namespace Storage
 				sqlite.DeleteObject(ObjectTypeJourney, journeyID);
 			}
 
+			void AllTimetables(std::map<TimetableID,DataModel::Timetable*>& timetables);
+
+			inline void DeleteTimetable(TimetableID timetableID)
+			{
+				sqlite.DeleteObject(ObjectTypeTimeTable, timetableID);
+			}
+
 			void AllProfiles(std::map<ProfileID,DataModel::Profile*>& profiles);
 
 			inline void DeleteProfile(ProfileID profileID)

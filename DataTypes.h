@@ -88,6 +88,9 @@ static const MacroID MacroNone = 0;
 typedef ObjectID JourneyID;
 static const JourneyID JourneyNone = 0;
 
+typedef ObjectID TimetableID;
+static const TimetableID TimetableNone = 0;
+
 // driving profile (events of a route)
 typedef ObjectID ProfileID;
 static const ProfileID ProfileNone = 0;

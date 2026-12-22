@@ -92,6 +92,7 @@ Manager::Manager(Config& config)
 	unknownSignal(Languages::GetText(Languages::TextSignalDoesNotExist))
 {
 	gleisboxUpdater = nullptr;
+	timetableRunner = new TimetableRunner(*this, Logger::Logger::GetLogger("Timetable"));
 	StorageParams storageParams;
 	storageParams.module = "Sqlite";
 	storageParams.filename = config.getStringValue("dbfilename", "railcontrol.sqlite");
@@ -265,6 +266,12 @@ Manager::Manager(Config& config)
 		logger->Info(Languages::TextLoadedProfile, profile.second->GetID(), profile.second->GetName());
 	}
 
+	storage->AllTimetables(timetables);
+	for (auto& timetable : timetables)
+	{
+		logger->Info(Languages::TextLoadedTimetable, timetable.second->GetID(), timetable.second->GetName());
+	}
+
 	storage->AllLocos(locos);
 	for (auto& loco : locos)
 	{
@@ -303,10 +310,14 @@ Manager::~Manager()
 	delete gleisboxUpdater;
 	gleisboxUpdater = nullptr;
 
+	timetableRunner->Stop();
 	while (!LocoBaseStopAll())
 	{
 		Utils::Utils::SleepForSeconds(1);
 	}
+	// no loco uses the timetable any more
+	delete timetableRunner;
+	timetableRunner = nullptr;
 
 	{
 		std::lock_guard<std::mutex> lock(workerMutex);
@@ -385,6 +396,7 @@ Manager::~Manager()
 		DeleteAllMapEntries(locos, locoMutex);
 		DeleteAllMapEntries(counters, counterMutex);
 		DeleteAllMapEntries(profiles, profileMutex);
+		DeleteAllMapEntries(timetables, timetableMutex);
 		DeleteAllMapEntries(journeys, journeyMutex);
 		DeleteAllMapEntries(macros, macroMutex);
 		DeleteAllMapEntries(turntables, turntableMutex);
@@ -1509,6 +1521,11 @@ unsigned int Manager::ReloadLocoDatabases()
 
 bool Manager::LocoDelete(const LocoID locoID, string& result)
 {
+	if (IsUsedByTimetable(ObjectIdentifier(ObjectTypeLoco, locoID), result))
+	{
+		return false;
+	}
+
 	Loco* loco = nullptr;
 	{
 		std::lock_guard<std::mutex> guard(locoMutex);
@@ -1908,6 +1925,11 @@ void Manager::TrainOfVehicles(const vector<Relation*>& slaves,
 
 bool Manager::MultipleUnitDelete(const MultipleUnitID multipleUnitID, string& result)
 {
+	if (IsUsedByTimetable(ObjectIdentifier(ObjectTypeMultipleUnit, multipleUnitID), result))
+	{
+		return false;
+	}
+
 	MultipleUnit* multipleUnit = nullptr;
 	{
 		std::lock_guard<std::mutex> guard(multipleUnitMutex);
@@ -4122,6 +4144,11 @@ const map<string,DataModel::Route*> Manager::RouteListByName() const
 bool Manager::RouteDelete(const RouteID routeID,
 	string& result)
 {
+	if (IsUsedByTimetable(ObjectIdentifier(ObjectTypeRoute, routeID), result))
+	{
+		return false;
+	}
+
 	Route* route = nullptr;
 	{
 		{
@@ -5533,6 +5560,11 @@ bool Manager::MacroSave(MacroID macroID,
 bool Manager::MacroDelete(const MacroID macroID,
 	string& result)
 {
+	if (IsUsedByTimetable(ObjectIdentifier(ObjectTypeMacro, macroID), result))
+	{
+		return false;
+	}
+
 	Macro* macro = nullptr;
 	{
 		std::lock_guard<std::mutex> guard(macroMutex);
@@ -5681,6 +5713,11 @@ bool Manager::JourneySave(JourneyID journeyID,
 bool Manager::JourneyDelete(const JourneyID journeyID,
 	string& result)
 {
+	if (IsUsedByTimetable(ObjectIdentifier(ObjectTypeJourney, journeyID), result))
+	{
+		return false;
+	}
+
 	Journey* journey = nullptr;
 	{
 		std::lock_guard<std::mutex> guard(journeyMutex);
@@ -5701,6 +5738,205 @@ bool Manager::JourneyDelete(const JourneyID journeyID,
 
 	// locos driving the journey have a copy of it
 	delete journey;
+	return true;
+}
+
+/***************************
+* Timetable                *
+***************************/
+
+Timetable* Manager::GetTimetable(const TimetableID timetableID) const
+{
+	std::lock_guard<std::mutex> guard(timetableMutex);
+	if (timetables.count(timetableID) != 1)
+	{
+		return nullptr;
+	}
+	return timetables.at(timetableID);
+}
+
+const map<string,DataModel::Timetable*> Manager::TimetableListByName() const
+{
+	map<string,DataModel::Timetable*> out;
+	std::lock_guard<std::mutex> guard(timetableMutex);
+	for (auto& timetable : timetables)
+	{
+		out[timetable.second->GetName()] = timetable.second;
+	}
+	return out;
+}
+
+bool Manager::TimetableSave(TimetableID timetableID,
+	const string& name,
+	const unsigned short startMinute,
+	const unsigned int factor,
+	const vector<Timetable::Entry>& entries,
+	string& result)
+{
+	for (auto& entry : entries)
+	{
+		if (entry.action.GetObjectType() == ObjectTypeMacro && !entry.timed)
+		{
+			result = Languages::GetText(Languages::TextTimetableMacroNeedsTime);
+			return false;
+		}
+	}
+
+	Timetable* timetable = GetTimetable(timetableID);
+	if (!timetable)
+	{
+		timetable = CreateAndAddObject(timetables, timetableMutex);
+	}
+
+	if (!timetable)
+	{
+		result = Languages::GetText(Languages::TextUnableToAddTimetable);
+		return false;
+	}
+
+	timetableID = timetable->GetID();
+	{
+		const string checkedName = CheckObjectName(timetables, timetableMutex, timetableID, name.size() == 0 ? Languages::GetText(Languages::TextTimetable) : name);
+		std::lock_guard<std::mutex> guard(timetableMutex);
+		timetable->SetName(checkedName);
+		timetable->SetStartMinute(startMinute);
+		timetable->SetFactor(factor);
+		timetable->SetEntries(entries);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->Save(*timetable);
+	}
+	return true;
+}
+
+bool Manager::TimetableDelete(const TimetableID timetableID,
+	string& result)
+{
+	Timetable* timetable = nullptr;
+	{
+		std::lock_guard<std::mutex> guard(timetableMutex);
+		if (timetableID == TimetableNone || timetables.count(timetableID) != 1)
+		{
+			result = Languages::GetText(Languages::TextTimetableDoesNotExist);
+			return false;
+		}
+		timetable = timetables.at(timetableID);
+		if (timetableRunner->GetStatus().timetableID == timetableID)
+		{
+			result = Logger::Logger::Format(Languages::GetText(Languages::TextTimetableIsRunning), timetable->GetName());
+			return false;
+		}
+		timetables.erase(timetableID);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->DeleteTimetable(timetableID);
+	}
+
+	delete timetable;
+	return true;
+}
+
+bool Manager::TimetableStart(const TimetableID timetableID,
+	const unsigned char weekday,
+	const unsigned short minute,
+	const unsigned int factor,
+	string& result)
+{
+	std::lock_guard<std::mutex> guard(timetableMutex);
+	if (timetables.count(timetableID) != 1)
+	{
+		result = Languages::GetText(Languages::TextTimetableDoesNotExist);
+		return false;
+	}
+	if (!timetableRunner->Start(*(timetables.at(timetableID)), weekday, minute, factor))
+	{
+		result = Logger::Logger::Format(Languages::GetText(Languages::TextTimetableIsRunning), timetableRunner->GetStatus().name);
+		return false;
+	}
+	return true;
+}
+
+bool Manager::TimetableStop()
+{
+	return timetableRunner->Stop();
+}
+
+TimetableRunner::Status Manager::TimetableStatus() const
+{
+	return timetableRunner->GetStatus();
+}
+
+void Manager::TimetablePublishStatus(const TimetableRunner::Status& status)
+{
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		control.second->TimetableState(status);
+	}
+}
+
+void Manager::TimetableFilterRoutes(const ObjectIdentifier& locoBaseIdentifier, vector<Route*>& routes) const
+{
+	timetableRunner->FilterRoutes(locoBaseIdentifier, routes);
+}
+
+Pause Manager::TimetableRouteReserved(const ObjectIdentifier& locoBaseIdentifier, const RouteID routeID)
+{
+	return timetableRunner->RouteReserved(locoBaseIdentifier, routeID);
+}
+
+bool Manager::IsUsedByTimetable(const ObjectIdentifier& identifier, string& result) const
+{
+	string timetableName;
+	{
+		std::lock_guard<std::mutex> guard(timetableMutex);
+		for (auto& timetable : timetables)
+		{
+			if (timetable.second->UsesObject(identifier))
+			{
+				timetableName = timetable.second->GetName();
+				break;
+			}
+		}
+	}
+	if (timetableName.empty())
+	{
+		return false;
+	}
+
+	string name;
+	const ObjectID id = identifier.GetObjectID();
+	switch (identifier.GetObjectType())
+	{
+		case ObjectTypeRoute:
+			name = GetRouteName(id);
+			break;
+
+		case ObjectTypeJourney:
+		{
+			const Journey* journey = GetJourney(id);
+			name = journey ? journey->GetName() : "";
+			break;
+		}
+
+		case ObjectTypeMacro:
+		{
+			const Macro* macro = GetMacro(id);
+			name = macro ? macro->GetName() : "";
+			break;
+		}
+
+		default:
+			name = GetLocoBaseName(identifier);
+			break;
+	}
+	result = Logger::Logger::Format(Languages::GetText(Languages::TextObjectIsUsedByTimetable), name, timetableName);
 	return true;
 }
 
@@ -5954,8 +6190,15 @@ bool Manager::LocoBaseStartJourney(const TrackID trackID,
 	string& result)
 {
 	const ObjectIdentifier locoBaseIdentifier = GetLocoBaseIdentifierOfTrack(trackID);
-	bool started = false;
+	const unsigned int MaxTries = 50;
+	LocoBase::StartJourneyResult started = LocoBase::JourneyBusy;
+	for (unsigned int i = 0; i < MaxTries && started == LocoBase::JourneyBusy; ++i)
 	{
+		if (i > 0)
+		{
+			// the automode of the loco is working and may need the mutexes of the manager
+			Utils::Utils::SleepForMilliseconds(10);
+		}
 		std::lock_guard<std::mutex> journeyGuard(journeyMutex);
 		if (journeys.count(journeyID) != 1)
 		{
@@ -5975,7 +6218,7 @@ bool Manager::LocoBaseStartJourney(const TrackID trackID,
 			{
 				std::lock_guard<std::mutex> guard(locoMutex);
 				Loco* loco = GetLocoInternal(locoBaseIdentifier.GetObjectID());
-				started = loco && loco->StartJourney(*journey, after);
+				started = loco ? loco->StartJourney(*journey, after) : LocoBase::JourneyRefused;
 				break;
 			}
 
@@ -5983,15 +6226,16 @@ bool Manager::LocoBaseStartJourney(const TrackID trackID,
 			{
 				std::lock_guard<std::mutex> guard(multipleUnitMutex);
 				MultipleUnit* multipleUnit = GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID());
-				started = multipleUnit && multipleUnit->StartJourney(*journey, after);
+				started = multipleUnit ? multipleUnit->StartJourney(*journey, after) : LocoBase::JourneyRefused;
 				break;
 			}
 
 			default:
+				started = LocoBase::JourneyRefused;
 				break;
 		}
 
-		if (!started)
+		if (started == LocoBase::JourneyRefused || (started == LocoBase::JourneyBusy && i + 1 == MaxTries))
 		{
 			result = Logger::Logger::Format(Languages::GetText(Languages::TextJourneyNotStarted), journey->GetName());
 			return false;
@@ -6287,6 +6531,26 @@ bool Manager::LocoBaseStart(const ObjectIdentifier& locoBaseIdentifier)
 		control.second->LocoBaseStart(locoBaseIdentifier, locoName);
 	}
 	return true;
+}
+
+bool Manager::LocoBaseIsInManualMode(const ObjectIdentifier& locoBaseIdentifier) const
+{
+	const bool isLoco = locoBaseIdentifier.GetObjectType() == ObjectTypeLoco;
+	std::lock_guard<std::mutex> guard(isLoco ? locoMutex : multipleUnitMutex);
+	const LocoBase* locoBase = isLoco
+		? static_cast<const LocoBase*>(GetLocoInternal(locoBaseIdentifier.GetObjectID()))
+		: static_cast<const LocoBase*>(GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID()));
+	return locoBase && locoBase->IsInManualMode();
+}
+
+bool Manager::LocoBaseIsWaiting(const ObjectIdentifier& locoBaseIdentifier) const
+{
+	const bool isLoco = locoBaseIdentifier.GetObjectType() == ObjectTypeLoco;
+	std::lock_guard<std::mutex> guard(isLoco ? locoMutex : multipleUnitMutex);
+	LocoBase* locoBase = isLoco
+		? static_cast<LocoBase*>(GetLocoInternal(locoBaseIdentifier.GetObjectID()))
+		: static_cast<LocoBase*>(GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID()));
+	return locoBase && locoBase->IsWaitingForRoute();
 }
 
 bool Manager::LocoBaseStartAll()

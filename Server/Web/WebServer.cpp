@@ -632,6 +632,15 @@ namespace Server { namespace Web
 		AddUpdate(command, Languages::TextTurntableTurnedTo, turntable->GetName(), static_cast<unsigned int>(turntable->GetAccessoryState()));
 	}
 
+	void WebServer::TimetableState(const DataModel::TimetableRunner::Status& status)
+	{
+		string text = WebClientTimetable::StatusText(status);
+		// separators of the update protocol
+		std::replace(text.begin(), text.end(), ';', ',');
+		std::replace(text.begin(), text.end(), '=', '-');
+		AddUpdate("timetablestate;text=" + text);
+	}
+
 	void WebServer::LocoBaseRelease(const ObjectIdentifier& locoIdentifier,
 		const string& locoName)
 	{

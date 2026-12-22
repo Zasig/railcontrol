@@ -221,6 +221,13 @@ namespace DataModel
 
 	bool LocoBase::GoToAutoMode()
 	{
+		// The caller holds a mutex of the manager. The running automode locks these mutexes while it holds the stateMutex,
+		// so the stateMutex must not be locked here if the automode is running.
+		if (state != LocoStateManual && state != LocoStateTerminated && state != LocoStateError)
+		{
+			logger->Info(Languages::TextCanNotStartAlreadyRunning);
+			return false;
+		}
 		std::lock_guard<std::mutex> Guard(stateMutex);
 		if (!trackFrom)
 		{
@@ -728,11 +735,19 @@ namespace DataModel
 
 		vector<Route*> validRoutes;
 		track->GetValidRoutes(logger, this, allowLocoTurn, validRoutes);
+		// a running timetable removes all routes that are not allowed now
+		manager->TimetableFilterRoutes(GetObjectIdentifier(), validRoutes);
 		for (auto route : validRoutes)
 		{
 			bool ret = ReserveRoute(track, allowLocoTurn, route);
 			if (ret)
 			{
+				const Pause stop = manager->TimetableRouteReserved(GetObjectIdentifier(), route->GetID());
+				if (stop > 0)
+				{
+					journeyStopTrack = route->GetToTrack();
+					journeyStopTime = stop;
+				}
 				return route;
 			}
 		}
@@ -740,16 +755,34 @@ namespace DataModel
 		return nullptr;
 	}
 
-	bool LocoBase::StartJourney(const Journey& journey, const Journey::After after)
+	bool LocoBase::IsWaitingForRoute()
 	{
-		std::lock_guard<std::mutex> Guard(stateMutex);
+		std::unique_lock<std::mutex> guard(stateMutex, std::try_to_lock);
+		return guard.owns_lock()
+			&& state == LocoStateAutomodeGetFirst
+			&& trackFrom
+			&& !routeFirst
+			&& journeyID == JourneyNone
+			&& journeyStopTrack == TrackNone
+			&& wait == 0
+			&& timeTableQueue.IsEmpty()
+			&& !requestManualMode;
+	}
+
+	LocoBase::StartJourneyResult LocoBase::StartJourney(const Journey& journey, const Journey::After after)
+	{
+		std::unique_lock<std::mutex> guard(stateMutex, std::try_to_lock);
+		if (!guard.owns_lock())
+		{
+			return JourneyBusy;
+		}
 		if (!trackFrom || trackFrom->GetID() != journey.GetFromTrack() || routeFirst || !timeTableQueue.IsEmpty())
 		{
-			return false;
+			return JourneyRefused;
 		}
 		if (journey.GetStages().empty())
 		{
-			return false;
+			return JourneyRefused;
 		}
 		journeyID = journey.GetID();
 		journeyName = journey.GetName();
@@ -762,7 +795,7 @@ namespace DataModel
 		journeyStopTime = 0;
 		requestManualMode = false;
 		logger->Info(Languages::TextJourneyStarted, journeyName);
-		return true;
+		return JourneyStarted;
 	}
 
 	void LocoBase::EndJourney()

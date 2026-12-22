@@ -151,8 +151,19 @@ namespace DataModel
 
 			void AddTimeTable(const Route* route, const RouteID followUpRoute);
 
+			enum StartJourneyResult : unsigned char
+			{
+				JourneyStarted = 0,
+				JourneyRefused,
+				JourneyBusy // the automode is working, try again without holding any lock of the manager
+			};
+
 			// the loco has to stand on the start track of the journey and must not run
-			bool StartJourney(const Journey& journey, const Journey::After after);
+			StartJourneyResult StartJourney(const Journey& journey, const Journey::After after);
+
+			// the loco is in automode and stands without a route, a journey, a stop time or a request to stop
+			// never blocks, false if the automode is working at the moment
+			bool IsWaitingForRoute();
 
 			inline JourneyID GetJourney() const
 			{

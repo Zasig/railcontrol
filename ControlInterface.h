@@ -29,6 +29,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/FeedbackConfig.h"
 #include "DataModel/LocoConfig.h"
 #include "DataModel/LocoFunctions.h"
+#include "DataModel/TimetableRunner.h"
 #include "DataTypes.h"
 #include "Hardware/Capabilities.h"
 
@@ -411,6 +412,11 @@ class ControlInterface
 
 		virtual void TurntableState(__attribute__((unused)) const ControlType controlType,
 			__attribute__((unused)) const DataModel::Turntable* const turntable)
+		{
+		}
+
+		// a timetable has been started or stopped or its clock has changed
+		virtual void TimetableState(__attribute__((unused)) const DataModel::TimetableRunner::Status& status)
 		{
 		}
 

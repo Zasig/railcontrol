@@ -36,6 +36,8 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/Signal.h"
 #include "DataModel/Switch.h"
 #include "DataModel/Text.h"
+#include "DataModel/Timetable.h"
+#include "DataModel/TimetableRunner.h"
 #include "DataModel/Track.h"
 #include "DataModel/Turntable.h"
 #include "DataModel/Macro.h"

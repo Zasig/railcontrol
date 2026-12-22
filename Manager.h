@@ -783,6 +783,41 @@ class Manager
 			const DataModel::Journey::After after,
 			std::string& result);
 
+		// timetable
+		DataModel::Timetable* GetTimetable(const TimetableID timetableID) const;
+
+		const std::map<std::string,DataModel::Timetable*> TimetableListByName() const;
+
+		// changes are used at the next start of the timetable
+		bool TimetableSave(TimetableID timetableID,
+			const std::string& name,
+			const unsigned short startMinute,
+			const unsigned int factor,
+			const std::vector<DataModel::Timetable::Entry>& entries,
+			std::string& result);
+
+		bool TimetableDelete(const TimetableID timetableID,
+			std::string& result);
+
+		// weekday 0 is Monday, factor is the number of model minutes per real minute
+		bool TimetableStart(const TimetableID timetableID,
+			const unsigned char weekday,
+			const unsigned short minute,
+			const unsigned int factor,
+			std::string& result);
+
+		// returns immediately, the trains drive to their next destination
+		bool TimetableStop();
+
+		DataModel::TimetableRunner::Status TimetableStatus() const;
+
+		// called by the running timetable
+		void TimetablePublishStatus(const DataModel::TimetableRunner::Status& status);
+
+		// called by the locos in automode
+		void TimetableFilterRoutes(const DataModel::ObjectIdentifier& locoBaseIdentifier, std::vector<DataModel::Route*>& routes) const;
+		Pause TimetableRouteReserved(const DataModel::ObjectIdentifier& locoBaseIdentifier, const RouteID routeID);
+
 		// wagon
 		DataModel::Wagon* GetWagon(const WagonID wagonID) const;
 
@@ -857,6 +892,11 @@ class Manager
 			const std::string& trackName);
 
 		bool LocoBaseStart(const DataModel::ObjectIdentifier& locoBaseIdentifier);
+
+		bool LocoBaseIsInManualMode(const DataModel::ObjectIdentifier& locoBaseIdentifier) const;
+
+		// the loco is in automode and has no route, journey or stop time
+		bool LocoBaseIsWaiting(const DataModel::ObjectIdentifier& locoBaseIdentifier) const;
 
 		bool LocoBaseStartAll();
 
@@ -1334,6 +1374,9 @@ class Manager
 			const DataModel::Object* object,
 			std::string& result);
 
+		bool IsUsedByTimetable(const DataModel::ObjectIdentifier& identifier,
+			std::string& result) const;
+
 		Logger::Logger* logger;
 		volatile BoosterState boosterState;
 
@@ -1407,6 +1450,11 @@ class Manager
 		// journey
 		std::map<JourneyID,DataModel::Journey*> journeys;
 		mutable std::mutex journeyMutex;
+
+		// timetable
+		std::map<TimetableID,DataModel::Timetable*> timetables;
+		mutable std::mutex timetableMutex;
+		DataModel::TimetableRunner* timetableRunner;
 
 		// wagon
 		std::map<WagonID,DataModel::Wagon*> wagons;

@@ -82,7 +82,7 @@ body {
 	}
 }
 
-@media (min-width: 616px) and (max-width: 1023px) {
+@media (min-width: 616px) and (max-width: 1459px) {
 	.menu_config {
 		display: none;
 	}
@@ -103,7 +103,7 @@ body {
 	}
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 1460px) {
 	.menu_add,
 	.menu_config,
 	.menu_config_visible {
@@ -570,6 +570,37 @@ input {
 .select_relation_state,
 .select_relation_state .dropdown {
 	width: 80px;
+}
+
+.timetable_entry {
+	border-top: solid 1px gray;
+	padding: 5px 0;
+}
+
+.timetable_field {
+	display: inline-block;
+	margin-right: 8px;
+	vertical-align: top;
+}
+
+.timetable_field > input {
+	width: 100px;
+}
+
+.timetable_state {
+	position: absolute;
+	right: 20px;
+	bottom: 2px;
+	padding: 2px 8px;
+	border: solid 1px gray;
+	background-color: white;
+	color: black;
+	font-weight: bold;
+	z-index: 1;
+}
+
+.timetable_state.hidden {
+	display: none;
 }
 
 .layer_selector .dropdowncontainer {

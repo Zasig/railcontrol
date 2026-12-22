@@ -395,6 +395,21 @@ namespace Storage
 		}
 	}
 
+	void StorageHandler::AllTimetables(std::map<TimetableID,DataModel::Timetable*>& timetables)
+	{
+		vector<string> serializedObjects;
+		sqlite.ObjectsOfType(ObjectTypeTimeTable, serializedObjects);
+		for (auto& serializedObject : serializedObjects)
+		{
+			DataModel::Timetable* timetable = new DataModel::Timetable(serializedObject);
+			if (!timetable)
+			{
+				continue;
+			}
+			timetables[timetable->GetID()] = timetable;
+		}
+	}
+
 	void StorageHandler::AllWagons(std::map<WagonID,DataModel::Wagon*>& wagons)
 	{
 		vector<string> serializedObjects;
