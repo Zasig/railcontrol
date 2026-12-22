@@ -39,7 +39,9 @@ namespace Server { namespace CS2
 	static const unsigned char FrameLength = MaerklinCANBridge::FrameLength;
 	static const std::chrono::minutes UdpPeerTimeout(10);
 	// a client that is more frames behind does not read anymore
-	static const size_t MaxQueuedFrames = 2000;
+	static const size_t MaxQueuedFrames = 5000;
+	// pause after each frame of a file, never for bus traffic
+	static const unsigned int FileFrameGap = 2; // ms
 
 	CS2Gateway::CS2Gateway(const std::string& broadcastAddress)
 	:	ControlInterface(ControlTypeCS2Server),
@@ -162,7 +164,7 @@ namespace Server { namespace CS2
 				continue;
 			}
 			filled = 0;
-			ToBus(buffer);
+			ToBus(buffer, client);
 		}
 		logger->Info(Languages::TextTcpConnectionClosed, connection->AddressAsString());
 		TerminateTcpClient(client);
@@ -173,7 +175,7 @@ namespace Server { namespace CS2
 		Utils::Utils::SetThreadName("CS2Gateway Send");
 		while (run && !client->terminated)
 		{
-			std::array<unsigned char, 13> frame;
+			QueuedFrame frame;
 			{
 				std::unique_lock<std::mutex> lock(client->queueMutex);
 				if (client->queue.empty())
@@ -184,10 +186,14 @@ namespace Server { namespace CS2
 				frame = client->queue.front();
 				client->queue.pop_front();
 			}
-			if (client->connection->Send(frame.data(), frame.size(), MSG_NOSIGNAL) != static_cast<int>(frame.size()))
+			if (client->connection->Send(frame.data.data(), frame.data.size(), MSG_NOSIGNAL) != static_cast<int>(frame.data.size()))
 			{
 				// closed by the client or it does not read
 				TerminateTcpClient(client);
+			}
+			if (frame.isFile)
+			{
+				Utils::Utils::SleepForMilliseconds(FileFrameGap);
 			}
 		}
 	}
@@ -235,7 +241,7 @@ namespace Server { namespace CS2
 		}
 	}
 
-	void CS2Gateway::ToBus(const unsigned char* buffer)
+	void CS2Gateway::ToBus(const unsigned char* buffer, TcpClient* client)
 	{
 		logger->HexIn(buffer, FrameLength);
 		if (MaerklinCANBridge::IsUpdateMode())
@@ -243,10 +249,28 @@ namespace Server { namespace CS2
 			// firmware update mode: network clients must not disturb the update
 			return;
 		}
-		if (!MaerklinCANBridge::SendToBus(buffer))
+		MaerklinCANBridge::FileHandler sendFile;
+		if (client)
+		{
+			sendFile = [this, client](const MaerklinCANBridge::Frames& frames) { SendFileToClient(client, frames); };
+		}
+		if (!MaerklinCANBridge::SendToBus(buffer, sendFile))
 		{
 			logger->Warning(Languages::TextCS2GatewayNoCanBus);
 		}
+	}
+
+	void CS2Gateway::SendFileToClient(TcpClient* client, const MaerklinCANBridge::Frames& frames)
+	{
+		{
+			std::lock_guard<std::mutex> guard(client->queueMutex);
+			for (const auto& frame : frames)
+			{
+				logger->HexOut(frame.data(), 5 + frame[4]);
+				client->queue.push_back(QueuedFrame{frame, true});
+			}
+		}
+		client->queueCondition.notify_all();
 	}
 
 	void CS2Gateway::SendToNetwork(const unsigned char* buffer)
@@ -265,8 +289,9 @@ namespace Server { namespace CS2
 					full = client->queue.size() >= MaxQueuedFrames;
 					if (!full)
 					{
-						std::array<unsigned char, 13> frame;
-						std::memcpy(frame.data(), buffer, frame.size());
+						QueuedFrame frame;
+						std::memcpy(frame.data.data(), buffer, frame.data.size());
+						frame.isFile = false;
 						client->queue.push_back(frame);
 					}
 				}
@@ -311,18 +336,54 @@ namespace Server { namespace CS2
 		}
 	}
 
+	bool CS2Gateway::IsSearch(const unsigned char* buffer)
+	{
+		const unsigned char command = static_cast<unsigned char>((buffer[0] << 7) | (buffer[1] >> 1));
+		const bool isResponse = buffer[1] & 0x01;
+		return command == 0x18 && isResponse && buffer[4] == 8 && buffer[11] == 0xEE && buffer[12] == 0xEE;
+	}
+
+	void CS2Gateway::AnswerSearch(struct sockaddr_in client)
+	{
+		if (MaerklinCANBridge::IsUpdateMode())
+		{
+			return;
+		}
+		static const unsigned char Ping[FrameLength] = { 0x00, 0x30 };
+		client.sin_port = htons(SenderPort);
+		logger->HexOut(Ping, FrameLength);
+		sendto(udpSocket, Ping, FrameLength, MSG_DONTWAIT, reinterpret_cast<struct sockaddr*>(&client), sizeof(client));
+	}
+
 	void CS2Gateway::UdpWorker()
 	{
 		Utils::Utils::SetThreadName("CS2Gateway UDP");
 		unsigned char buffer[FrameLength * 32];
+		// clients that search a CS2 -> number of answers still to send
+		std::map<in_addr_t, std::pair<struct sockaddr_in, unsigned int>> searches;
+		std::chrono::steady_clock::time_point nextAnswer = std::chrono::steady_clock::now();
 		while (run)
 		{
+			if (!searches.empty() && std::chrono::steady_clock::now() >= nextAnswer)
+			{
+				nextAnswer = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+				for (auto iterator = searches.begin(); iterator != searches.end();)
+				{
+					AnswerSearch(iterator->second.first);
+					if (--(iterator->second.second) == 0)
+					{
+						iterator = searches.erase(iterator);
+						continue;
+					}
+					++iterator;
+				}
+			}
 			fd_set set;
 			FD_ZERO(&set);
 			FD_SET(udpSocket, &set);
 			struct timeval tv;
-			tv.tv_sec = 1;
-			tv.tv_usec = 0;
+			tv.tv_sec = searches.empty() ? 1 : 0;
+			tv.tv_usec = searches.empty() ? 0 : 200000;
 			const int ret = TEMP_FAILURE_RETRY(select(udpSocket + 1, &set, NULL, NULL, &tv));
 			if (ret <= 0)
 			{
@@ -342,7 +403,14 @@ namespace Server { namespace CS2
 			// a datagram may contain several frames
 			for (ssize_t offset = 0; offset + FrameLength <= size; offset += FrameLength)
 			{
-				ToBus(buffer + offset);
+				if (IsSearch(buffer + offset))
+				{
+					// the first answer may come too early for the client or get lost, so it is repeated
+					AnswerSearch(client);
+					searches[client.sin_addr.s_addr] = std::make_pair(client, static_cast<unsigned int>(SearchRepeats));
+					nextAnswer = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+				}
+				ToBus(buffer + offset, nullptr);
 			}
 		}
 	}

@@ -18,6 +18,7 @@ along with RailControl; see the file LICENCE. If not see
 <http://www.gnu.org/licenses/>.
 */
 
+#include <array>
 #include <cstring>
 #include <ctime>
 #include <deque>
@@ -972,6 +973,10 @@ namespace Hardware { namespace Protocols
 				ParseCommandPing(buffer);
 				return;
 
+			case CanCommandS88Event:
+				ParseCommandS88Event(buffer);
+				return;
+
 			case CanCommandBootloaderCan:
 				ParseCommandBootloaderCan(buffer);
 				return;
@@ -1609,7 +1614,7 @@ namespace Hardware { namespace Protocols
 			SendCompressedFile(dataPlain, buffer + 5);
 		}
 		else if (std::memcmp(buffer + 5, "gbs", 3) == 0
-			&& buffer[12] == 0x00) // we need a null here to prevent parsing errors
+			&& (buffer[8] == 0x00 || buffer[8] == '-') && buffer[12] == 0x00) // we need a null here to prevent parsing errors
 		{
 			if (std::memcmp(buffer + 5, "gbs\0\0\0\0\0", 8) == 0)
 			{
@@ -1630,6 +1635,23 @@ namespace Hardware { namespace Protocols
 			const string dataPlain = "[fahrstrassen]\nversion\n .minor=4\n";
 			SendCompressedFile(dataPlain, buffer + 5);
 		}
+		// Status files. cs2.exe waits for them. They have no entries, the state is sent over CAN
+		else if (std::memcmp(buffer + 5, "lokstat\0", 8) == 0)
+		{
+			SendCompressedFile("[lokstatus]\nversion\n .minor=1\n", buffer + 5);
+		}
+		else if (std::memcmp(buffer + 5, "magstat\0", 8) == 0)
+		{
+			SendCompressedFile("[magstatus]\nversion\n .minor=1\n", buffer + 5);
+		}
+		else if (std::memcmp(buffer + 5, "gbsstat\0", 8) == 0)
+		{
+			SendCompressedFile("[gleisbild]\nversion\n .major=1\n", buffer + 5);
+		}
+		else if (std::memcmp(buffer + 5, "fsstat\0\0", 8) == 0)
+		{
+			SendCompressedFile("[fahrstrassen]\nversion\n .minor=4\n", buffer + 5);
+		}
 	}
 
 	void MaerklinCANCommon::SendCompressedFile(const string& dataPlain, const unsigned char* fileName)
@@ -1640,9 +1662,9 @@ namespace Hardware { namespace Protocols
 		const uint32_t dataCompressedSize = static_cast<uint32_t>(dataCompressed.size());
 		const uint32_t dataSize = dataCompressedSize + 4;
 
-		// Keep the historical compressed-file padding, including an extra block
-		// when the data size is already a multiple of 8.
-		const uint32_t dataToSendSize = (dataSize + 8) & 0xFFFFFFF8;
+		// Fill up the last block only. With an extra block the CRC is wrong for cs2.exe
+		// if the data size is a multiple of 8, it reports a transmission error then.
+		const uint32_t dataToSendSize = (dataSize + 7) & 0xFFFFFFF8;
 		vector<unsigned char> dataToSend(dataToSendSize, 0);
 		Utils::Integer::IntToDataBigEndian(dataPlainSize, dataToSend.data());
 		std::memcpy(dataToSend.data() + 4, dataCompressed.data(), dataCompressedSize);
@@ -1668,41 +1690,55 @@ namespace Hardware { namespace Protocols
 		const unsigned char* fileName,
 		const CanHash* destinationHash)
 	{
-		unsigned char sendBuffer[CANCommandBufferLength];
+		MaerklinCANBridge::Frames frames;
+		frames.reserve(data.size() / 8 + 2);
+		std::array<unsigned char, CANCommandBufferLength> frame;
 		if (fileName)
 		{
-			// send filename as response
-			CreateCommandHeader(sendBuffer, CanCommandRequestConfigData, CanResponseResponse, 8);
-			Utils::Utils::Copy8Bytes(fileName, sendBuffer + 5);
-			SendInternal(sendBuffer);
-
-			// The MS2 misses the first data packet if it is sent immediately.
-			Utils::Utils::SleepForMilliseconds(50);
+			// filename as response
+			frame.fill(0);
+			CreateCommandHeader(frame.data(), CanCommandRequestConfigData, CanResponseResponse, 8);
+			Utils::Utils::Copy8Bytes(fileName, frame.data() + 5);
+			frames.push_back(frame);
 		}
 
+		// first data packet
 		const CanFileCrc crc = CalcCrc(data.data(), data.size());
-
-		// send first data packet
-		CreateCommandHeader(sendBuffer, CanCommandConfigData, CanResponseCommand, 6);
+		frame.fill(0);
+		CreateCommandHeader(frame.data(), CanCommandConfigData, CanResponseCommand, 6);
 		if (destinationHash)
 		{
-			Utils::Integer::ShortToDataBigEndian(*destinationHash, sendBuffer + 2);
+			Utils::Integer::ShortToDataBigEndian(*destinationHash, frame.data() + 2);
 		}
-		Utils::Integer::IntToDataBigEndian(dataSize, sendBuffer + 5);
-		Utils::Integer::ShortToDataBigEndian(crc, sendBuffer + 9);
-		SendInternal(sendBuffer);
+		Utils::Integer::IntToDataBigEndian(dataSize, frame.data() + 5);
+		Utils::Integer::ShortToDataBigEndian(crc, frame.data() + 9);
+		frames.push_back(frame);
 
-		// send following data packets
-		CreateCommandHeader(sendBuffer, CanCommandConfigData, CanResponseCommand, 8);
+		// following data packets
+		CreateCommandHeader(frame.data(), CanCommandConfigData, CanResponseCommand, 8);
 		if (destinationHash)
 		{
-			Utils::Integer::ShortToDataBigEndian(*destinationHash, sendBuffer + 2);
+			Utils::Integer::ShortToDataBigEndian(*destinationHash, frame.data() + 2);
 		}
-		for(size_t sent = 0; sent < data.size(); sent += 8)
+		for (size_t sent = 0; sent < data.size(); sent += 8)
 		{
-			Utils::Utils::Copy8Bytes(data.data() + sent, sendBuffer + 5);
-			Utils::Utils::SleepForMilliseconds(2); // do not overload CS2 with too much data
-			SendInternal(sendBuffer);
+			Utils::Utils::Copy8Bytes(data.data() + sent, frame.data() + 5);
+			frames.push_back(frame);
+		}
+
+		if (MaerklinCANBridge::SendFileToRequester(frames))
+		{
+			return;
+		}
+
+		bool isFileName = (fileName != nullptr);
+		for (const auto& frameToSend : frames)
+		{
+			SendInternal(frameToSend.data());
+			// The MS2 misses the first data packet if it is sent immediately after the filename.
+			// Do not overload the CS2 with too much data.
+			Utils::Utils::SleepForMilliseconds(isFileName ? 50 : 2);
+			isFileName = false;
 		}
 	}
 
@@ -1776,8 +1812,9 @@ namespace Hardware { namespace Protocols
 		}
 		canFile->dataSize = Utils::Integer::DataBigEndianToInt(buffer + 5);
 		canFile->crc = Utils::Integer::DataBigEndianToShort(buffer + 9);
-		canFile->crcSize = (canFile->dataSize + 8) & 0xFFFFFFF8;
-		canFile->data = reinterpret_cast<unsigned char*>(malloc(canFile->crcSize));
+		canFile->crcSize = (canFile->dataSize + 7) & 0xFFFFFFF8;
+		// at least one block, also if the data size is 0
+		canFile->data = reinterpret_cast<unsigned char*>(malloc(canFile->crcSize + 8));
 		canFile->dataPointer = canFile->data;
 	}
 
@@ -1857,6 +1894,33 @@ namespace Hardware { namespace Protocols
 		ParseFeedbackPin(buffer, device, bus, pin);
 		logger->Info(Languages::TextFeedbackChangeCS2, pin & 0x00000007, (pin >> 3) & 0x0000003F, bus, device, onOff);
 		manager->FeedbackState(controlID, pin, device, bus, state);
+	}
+
+	void MaerklinCANCommon::ParseCommandS88Event(const unsigned char* const buffer)
+	{
+		// a client asks for the state of one contact
+		const CanLength length = ParseLength(buffer);
+		if (!isCs2MainEmulation || (length != 4 && length != 5))
+		{
+			return;
+		}
+		FeedbackDevice device;
+		FeedbackBus bus;
+		FeedbackPin pin;
+		ParseFeedbackPin(buffer, device, bus, pin);
+		bool occupied = false;
+		if (!manager->GetFeedbackBusState(controlID, pin, device, bus, occupied))
+		{
+			return;
+		}
+		unsigned char sendBuffer[CANCommandBufferLength];
+		CreateCommandHeader(sendBuffer, CanCommandS88Event, CanResponseResponse, 8);
+		memcpy(sendBuffer + 5, buffer + 5, 4);
+		sendBuffer[9] = occupied;
+		sendBuffer[10] = occupied;
+		sendBuffer[11] = 0;
+		sendBuffer[12] = 0;
+		SendInternal(sendBuffer);
 	}
 
 	void MaerklinCANCommon::ParseResponseReadConfig(const unsigned char* const buffer)

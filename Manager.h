@@ -377,6 +377,13 @@ class Manager
 			const Address locoAddress = AddressNone);
 
 		void FeedbackState(const FeedbackID feedbackID, const DataModel::Feedback::FeedbackState state);
+
+		// state as reported on the bus, inverted feedbacks are taken into account; false if there is no such feedback
+		bool GetFeedbackBusState(const ControlID controlID,
+			const FeedbackPin pin,
+			const FeedbackDevice device,
+			const FeedbackBus bus,
+			bool& occupied) const;
 		void FeedbackPublishState(const DataModel::Feedback* feedback);
 		DataModel::Feedback* GetFeedback(const FeedbackID feedbackID) const;
 		const std::string& GetFeedbackName(const FeedbackID feedbackID) const;
@@ -843,7 +850,7 @@ class Manager
 			const bool automode);
 
 		std::string GetCs2Lokomotive() const;
-		static std::string GetCs2Magnetartikel(const DataModel::AccessoryBase* base);
+		static std::string GetCs2Magnetartikel(const DataModel::AccessoryBase* base, const std::string& type);
 		std::string GetCs2Magnetartikel() const;
 		std::string GetCs2GBS() const;
 		std::string GetCs2GBS(const signed char gbs) const;

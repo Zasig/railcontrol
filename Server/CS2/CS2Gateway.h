@@ -34,6 +34,7 @@ along with RailControl; see the file LICENCE. If not see
 #include <netinet/in.h>
 
 #include "ControlInterface.h"
+#include "Hardware/Protocols/MaerklinCANBridge.h"
 #include "Logger/Logger.h"
 #include "Network/TcpConnection.h"
 #include "Network/TcpServer.h"
@@ -46,6 +47,7 @@ namespace Server { namespace CS2
 	// TCP: port 15731 in both directions.
 	// UDP: clients send to port 15731, the gateway answers to port 15730 of
 	// every client that has sent within the last 10 minutes (and optionally to a broadcast address).
+	// Files (locos, layout, ...) requested by a TCP client are sent to this client only, not over the bus.
 	// SendToNetwork is called by the thread that receives from the CAN bus and never waits for a client:
 	// every TCP client has its own queue and sender thread, a client that does not read is disconnected.
 	class CS2Gateway : public ControlInterface, private Network::TcpServer
@@ -72,6 +74,15 @@ namespace Server { namespace CS2
 			}
 
 		private:
+			// repeated answers to a search, one per second
+			static constexpr unsigned int SearchRepeats = 5;
+
+			struct QueuedFrame
+			{
+				std::array<unsigned char, 13> data;
+				bool isFile; // belongs to a file of RailControl, not to the bus traffic
+			};
+
 			struct TcpClient
 			{
 				Network::TcpConnection* connection;
@@ -80,7 +91,7 @@ namespace Server { namespace CS2
 				std::atomic_bool terminated;
 				std::mutex queueMutex;
 				std::condition_variable queueCondition;
-				std::deque<std::array<unsigned char, 13>> queue; // frames to the client
+				std::deque<QueuedFrame> queue; // frames to the client
 			};
 
 			void Work(Network::TcpConnection* connection) override;
@@ -98,7 +109,16 @@ namespace Server { namespace CS2
 
 			void UdpWorker();
 
-			void ToBus(const unsigned char* buffer);
+			// cs2.exe searches for a CS2 with a ping answer of device type 0xeeee and expects a ping
+			static bool IsSearch(const unsigned char* buffer);
+
+			void AnswerSearch(struct sockaddr_in client);
+
+			// client: the TCP client that sent the frame, nullptr for UDP
+			void ToBus(const unsigned char* buffer, TcpClient* client);
+
+			// queues all frames of a file without other frames in between
+			void SendFileToClient(TcpClient* client, const Hardware::Protocols::MaerklinCANBridge::Frames& frames);
 
 			Logger::Logger* logger;
 			std::atomic_bool run;

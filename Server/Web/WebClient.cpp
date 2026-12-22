@@ -1239,38 +1239,36 @@ namespace Server { namespace Web
 		}
 		else if (path.rfind("/config/gleisbilder/", 0) == 0)
 		{
-			// Handle individual track layout pages: /config/gleisbilder/<page>.cs2
-			string pageName = path.substr(20); // Remove "/config/gleisbilder/"
-			// Remove .cs2 extension if present
+			// Track layout pages: cs2.exe requests them by name, /config/gleisbilder/<name>.cs2
+			string pageName = Utils::Utils::UrlDecode(path.substr(20)); // Remove "/config/gleisbilder/"
 			if (pageName.size() > 4 && pageName.substr(pageName.size() - 4) == ".cs2")
 			{
 				pageName = pageName.substr(0, pageName.size() - 4);
 			}
-			// Parse page number, default to layer 1
-			signed char pageNr = LayerUndeletable;
-			try
-			{
-				pageNr = static_cast<signed char>(std::stoi(pageName));
-			}
-			catch (...)
-			{
-				// Keep default
-			}
+			const map<string,LayerID> layerList = manager.LayerListByName();
+			const auto layer = layerList.find(pageName);
+			const signed char pageNr = static_cast<signed char>(layer != layerList.end()
+				? layer->second
+				: Utils::Integer::StringToInteger(pageName, LayerUndeletable));
 			body = manager.GetCs2GBS(pageNr);
 		}
 		else if (path == "/config/geraet.vrs")
 		{
-			// Device information for CS2 discovery
-			// Format according to CS2 protocol specification
-			body = "[geraet]\nversion\n .major=0\n .minor=1\n";
-			body += "geraet\n";
-			body += " .uid=0x52430001\n";  // "RC" + 0001 as unique ID
-			body += " .hardwareversion=1.0\n";
-			body += " .seriennummer=RC000001\n";
-			body += " .artikelnummer=RailControl\n";
-			body += " .produktdatum=2024-01-01\n";
-			body += " .geraettyp=Central Station\n";
-			contentType = "application/octet-stream";
+			// Device information, first file cs2.exe requests. Same fields as in the original file of Märklin
+			body = "[geraet]\nversion\n .minor=1\ngeraet\n .sernum=1\n .hardvers=RailControl,1\n";
+		}
+		else if (path == "/config/lokomotive.sr2")
+		{
+			// Status files without entries: the state is sent over CAN
+			body = "[lokstatus]\nversion\n .minor=1\n";
+		}
+		else if (path == "/config/magnetartikel.sr2")
+		{
+			body = "[magstatus]\nversion\n .minor=1\n";
+		}
+		else if (path == "/config/fahrstrassen.sr2" || path == "/config/gleisbild.sr2")
+		{
+			body = "[" + path.substr(8, path.size() - 12) + "]\nversion\n .minor=1\n";
 		}
 		else
 		{

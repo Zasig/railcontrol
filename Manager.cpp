@@ -20,6 +20,7 @@ along with RailControl; see the file LICENCE. If not see
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <set>
@@ -6358,7 +6359,7 @@ string Manager::GetCs2Lokomotive() const
 			switch(loco.second->GetProtocol())
 			{
 				case ProtocolMM:
-					out += "mm2_prog";
+					out += "mm2_prg";
 					uid = address;
 					break;
 
@@ -6373,16 +6374,16 @@ string Manager::GetCs2Lokomotive() const
 					break;
 
 				default:
-					out += "unknown";
-					uid = 0;
+					out += "mm2_prg";
+					uid = address;
 					break;
 			}
 			out += "\n .uid=0x" + Utils::Integer::IntegerToHex(uid);
 			out += "\n .adresse=0x" + Utils::Integer::IntegerToHex(address);
 			out += "\n .icon=";
-			out += "\n .symbol=";
-			out += "\n .av=0";
-			out += "\n .bv=0";
+			out += "\n .av=15";
+			out += "\n .bv=15";
+			out += "\n .volume=255";
 			out += "\n .velocity=" + to_string(loco.second->GetSpeed());
 			out += "\n .richtung=" + to_string(loco.second->GetOrientation());
 			out += "\n .tachomax=120";
@@ -6390,22 +6391,37 @@ string Manager::GetCs2Lokomotive() const
 			out += "\n .vmin=1";
 			for (LocoFunctionNr nr = 0; nr < 32; ++nr)
 			{
-				out += "\n .funktionen";
+				const DataModel::LocoFunctionType functionType = loco.second->GetFunctionType(nr);
 				if (nr >= 16)
 				{
-					out += "_2";
+					if (functionType == DataModel::LocoFunctionTypeNone)
+					{
+						continue;
+					}
+					out += "\n .funktionen_2";
+				}
+				else
+				{
+					out += "\n .funktionen";
 				}
 				out += "\n ..nr=" + to_string(nr);
-				out += "\n ..typ=" + to_string(Hardware::Protocols::MaerklinCANCommon::MapLocofunctionRailControlToCs2(nr, loco.second->GetFunctionIcon(nr)));
-				out += "\n ..dauer=" + to_string(loco.second->GetFunctionType(nr));
-				out += "\n ..wert=" + to_string(loco.second->GetFunctionState(nr));;
+				uint8_t icon = Hardware::Protocols::MaerklinCANCommon::MapLocofunctionRailControlToCs2(nr, loco.second->GetFunctionIcon(nr));
+				if (functionType == DataModel::LocoFunctionTypeMoment)
+				{
+					icon |= 0x80; // CS2: bit 7 marks a momentary function
+				}
+				if (icon)
+				{
+					out += "\n ..typ=" + to_string(icon);
+				}
+				out += "\n ..wert=" + to_string(loco.second->GetFunctionState(nr));
 			}
 		}
 	}
 	return out + "\n";
 }
 
-string Manager::GetCs2Magnetartikel(const AccessoryBase* accessoryBase)
+string Manager::GetCs2Magnetartikel(const AccessoryBase* accessoryBase, const string& type)
 {
 	string out = "\nartikel";
 	out += "\n .id=" + to_string(accessoryBase->GetAddress());
@@ -6420,79 +6436,67 @@ string Manager::GetCs2Magnetartikel(const AccessoryBase* accessoryBase)
 		out += to_string(accessoryBase->GetAddress());
 	}
 
-	out += "\n .typ=std_rot_gruen";
+	out += "\n .typ=" + type;
+	// the state on the bus, CS2 clients do not know inverted accessories
+	out += "\n .stellung=" + to_string(accessoryBase->GetInvertedAccessoryState());
 	out += "\n .schaltzeit=" + to_string(accessoryBase->GetAccessoryPulseDuration());
+	out += "\n .decoder=ein_neu";
 	out += "\n .dectyp=";
-	switch(accessoryBase->GetProtocol())
-	{
-		case ProtocolMM:
-			out += "mm2";
-			break;
-
-		case ProtocolDCC:
-			out += "dcc";
-			break;
-
-		default:
-			out += "unknown";
-			break;
-	}
-	return out + "\n";
+	out += (accessoryBase->GetProtocol() == ProtocolDCC ? "dcc" : "mm2");
+	return out;
 }
 
 string Manager::GetCs2Magnetartikel() const
 {
-	string out("[magnetartikel]\nversion\n. major=0\n. minor=1");
+	string out("[magnetartikel]\nversion\n .major=0\n .minor=1");
 	{
 		std::lock_guard<std::mutex> guard(accessoryMutex);
 		for (auto& accessory : accessories)
 		{
-			out += GetCs2Magnetartikel(accessory.second);
-			out += "\n .typ=std_rot_gruen";
+			out += GetCs2Magnetartikel(accessory.second, "std_rot_gruen");
 		}
 	}
 	{
 		std::lock_guard<std::mutex> guard(switchMutex);
 		for (auto& mySwitch : switches)
 		{
-			out += GetCs2Magnetartikel(mySwitch.second);
-			out += "\n .typ=";
+			string type;
 			switch (mySwitch.second->GetAccessoryType())
 			{
 				case SwitchTypeLeft:
-					out += "linksweiche";
+					type = "linksweiche";
 					break;
 
 				case SwitchTypeRight:
-					out += "rechtsweiche";
+					type = "rechtsweiche";
 					break;
 
 				case SwitchTypeThreeWay:
-					out += "dreiwegweiche";
+					type = "dreiwegweiche";
 					break;
 
 				case SwitchTypeMaerklinLeft:
 				case SwitchTypeMaerklinRight:
-					out += "dkw_1antrieb";
+					type = "dkw_1antrieb";
 					break;
 
 				default:
-					out += "y_weiche";
+					type = "y_weiche";
 					break;
 			}
+			out += GetCs2Magnetartikel(mySwitch.second, type);
 		}
 	}
 	{
 		std::lock_guard<std::mutex> guard(signalMutex);
 		for (auto& signal : signals)
 		{
-			out += GetCs2Magnetartikel(signal.second);
-			out += "\n .typ=";
+			string type;
 			switch (signal.second->GetAccessoryType())
 			{
 				case SignalTypeChDwarf:
 				case SignalTypeDeBlock:
-					out += "lichtsignal_SH01";
+					type = "lichtsignal_SH01";
 					break;
 
 				case SignalTypeChLMain:
@@ -6500,21 +6504,22 @@ string Manager::GetCs2Magnetartikel() const
 				case SignalTypeChNMain:
 				case SignalTypeDeCombined:
 				case SignalTypeDeHVMain:
-					out += "urc_lichtsignal_HP012_SH01";
+					type = "urc_lichtsignal_HP012_SH01";
 					break;
 
 				case SignalTypeChLDistant:
 				case SignalTypeChNDistant:
 				case SignalTypeDeHVDistant:
-					out += "lichtvorsignal_VR012";
+					type = "lichtvorsignal_VR012";
 					break;
 
 				case SignalTypeSimpleLeft:
 				case SignalTypeSimpleRight:
 				default:
-					out += "lichtsignal_HP01";
+					type = "lichtsignal_HP01";
 					break;
 			}
+			out += GetCs2Magnetartikel(signal.second, type);
 		}
 	}
 	return out + "\n";
@@ -6522,7 +6527,7 @@ string Manager::GetCs2Magnetartikel() const
 
 string Manager::GetCs2GBS() const
 {
-	string out("[gleisbild]\nversion\n. major=1");
+	string out("[gleisbild]\nversion\n .major=1");
 	{
 		std::lock_guard<std::mutex> guard(layerMutex);
 		for (auto& layer : layers)
@@ -6538,9 +6543,200 @@ string Manager::GetCs2GBS() const
 	return out + "\n";
 }
 
-string Manager::GetCs2GBS(const signed char gbs) const
+namespace
 {
-	string out("[gleisbildseite]\nversion\n. major=1");
+	// One cell of a CS2 layout page. CS2 elements always have the size of one cell.
+	struct Cs2LayoutElement
+	{
+		Cs2LayoutElement()
+		:	rotation(0),
+			article(-1),
+			device(0),
+			hasState(false),
+			state(0),
+			track(TrackNone)
+		{
+		}
+
+		string type;
+		unsigned int rotation; // counterclockwise
+		int article;
+		unsigned int device;
+		bool hasState;
+		unsigned int state;
+		string text;
+		TrackID track; // main track, only to find the cell of a feedback
+	};
+
+	struct Cs2LayoutFeedback
+	{
+		int posX;
+		int posY;
+		int posZ;
+		bool visible;
+		int article;
+		unsigned int device;
+	};
+
+	// The layout numbers the outputs, each address has two of them: 2 * address is the pair of both outputs,
+	// 2 * address + 1 is only the second one. The list of accessories uses the address itself.
+	int Cs2LayoutArticle(const AccessoryBase* accessoryBase)
+	{
+		return 2 * static_cast<int>(accessoryBase->GetAddress());
+	}
+
+	// row -> column
+	typedef std::pair<int,int> Cs2LayoutCell;
+	typedef std::map<Cs2LayoutCell,Cs2LayoutElement> Cs2LayoutPage;
+
+	// RailControl rotates clockwise, CS2 counterclockwise.
+	// offset is the CS2 rotation of the symbol at rotation 0 of RailControl
+	unsigned int Cs2LayoutRotation(const LayoutItem* item, const unsigned int offset)
+	{
+		return (offset + 4 - static_cast<unsigned int>(item->GetRotation())) & 0x03;
+	}
+
+	// cell nr of an item that is one cell wide, counted from the upper end at rotation 0
+	Cs2LayoutCell Cs2LayoutCellOfItem(const LayoutItem* item, const int nr)
+	{
+		const int x = item->GetPosX();
+		const int y = item->GetPosY();
+		const int last = item->GetHeight() - 1;
+		switch (item->GetRotation())
+		{
+			case LayoutItem::Rotation90:
+				return Cs2LayoutCell(y, x + last - nr);
+
+			case LayoutItem::Rotation180:
+				return Cs2LayoutCell(y + last - nr, x);
+
+			case LayoutItem::Rotation270:
+				return Cs2LayoutCell(y, x + nr);
+
+			default:
+				return Cs2LayoutCell(y + nr, x);
+		}
+	}
+
+	Cs2LayoutElement& Cs2LayoutAdd(Cs2LayoutPage& page,
+		const LayoutItem* item,
+		const int nr,
+		const string& type,
+		const unsigned int rotation)
+	{
+		Cs2LayoutElement& element = page[Cs2LayoutCellOfItem(item, nr)];
+		element = Cs2LayoutElement();
+		element.type = type;
+		element.rotation = rotation;
+		return element;
+	}
+
+	// Crossings and double slips cover two cells in RailControl. CS2 has no such symbol,
+	// so each cell becomes a switch symbol, the lower one is turned by 180 degrees.
+	void Cs2LayoutAddDouble(Cs2LayoutPage& page,
+		const LayoutItem* item,
+		const string& type,
+		const int article,
+		const unsigned int state)
+	{
+		for (int nr = 0; nr < 2; ++nr)
+		{
+			Cs2LayoutElement& element = Cs2LayoutAdd(page, item, nr, type, Cs2LayoutRotation(item, nr * 2));
+			element.article = article;
+			element.hasState = (article >= 0);
+			element.state = state;
+		}
+	}
+
+	void Cs2LayoutAddTrack(Cs2LayoutPage& page, const Track* track)
+	{
+		const int height = track->GetHeight();
+		const TrackType type = track->GetTrackType();
+		switch (type)
+		{
+			case TrackTypeCrossingLeft:
+				Cs2LayoutAddDouble(page, track, "linksweiche", -1, 0);
+				return;
+
+			case TrackTypeCrossingRight:
+				Cs2LayoutAddDouble(page, track, "rechtsweiche", -1, 0);
+				return;
+
+			case TrackTypeCrossingSymetric:
+				Cs2LayoutAddDouble(page, track, "yweiche", -1, 0);
+				return;
+
+			case TrackTypeTurn:
+				Cs2LayoutAdd(page, track, 0, "bogen", Cs2LayoutRotation(track, 3)).track = track->GetMainID();
+				return;
+
+			default:
+				break;
+		}
+
+		const bool isEnd = (type == TrackTypeEnd || type == TrackTypeLink || type == TrackTypeTunnelEnd);
+		const unsigned int straightRotation = Cs2LayoutRotation(track, 1) & 0x01;
+		for (int nr = 0; nr < height; ++nr)
+		{
+			if (isEnd && nr == 0)
+			{
+				Cs2LayoutAdd(page, track, nr, "prellbock", Cs2LayoutRotation(track, 2));
+				continue;
+			}
+			Cs2LayoutAdd(page, track, nr, "gerade", straightRotation).track = track->GetMainID();
+		}
+	}
+
+	// Feedbacks are placed beside the track in RailControl, in CS2 they are part of it.
+	// A feedback without track goes to the nearest track without feedback, if there is one within two cells.
+	void Cs2LayoutAddFeedback(Cs2LayoutPage& page,
+		const Cs2LayoutFeedback& feedback,
+		const TrackID track,
+		const std::set<TrackID>& tracksWithFeedback)
+	{
+		const int maxDistance = 5;
+		Cs2LayoutElement* best = nullptr;
+		int bestDistance = std::numeric_limits<int>::max();
+		for (auto& cell : page)
+		{
+			Cs2LayoutElement& element = cell.second;
+			if (element.track == TrackNone || element.article >= 0)
+			{
+				continue;
+			}
+			if (track == TrackNone ? tracksWithFeedback.count(element.track) > 0 : element.track != track)
+			{
+				continue;
+			}
+			// prefer straights
+			const int distance = 2 * (std::abs(cell.first.first - feedback.posY) + std::abs(cell.first.second - feedback.posX))
+				+ (element.type == "gerade" ? 0 : 1);
+			if (distance < bestDistance && (track != TrackNone || distance <= maxDistance))
+			{
+				best = &element;
+				bestDistance = distance;
+			}
+		}
+		if (!best)
+		{
+			const Cs2LayoutCell position(feedback.posY, feedback.posX);
+			if (!feedback.visible || page.count(position))
+			{
+				return;
+			}
+			best = &page[position];
+		}
+		best->type = (best->type == "bogen" ? "s88bogen" : "s88kontakt");
+		best->article = feedback.article;
+		best->device = feedback.device;
+	}
+}
+
+string Manager::GetCs2GBS(const signed char page) const
+{
+	// CS2 clients request the first page as page 0, in RailControl it is layer 1
+	const signed char gbs = (page == LayerNone ? static_cast<signed char>(LayerUndeletable) : page);
+	string out("[gleisbildseite]\nversion\n .major=1");
 	unsigned int z = gbs;
 	if (gbs == LayerUndeletable)
 	{
@@ -6553,57 +6749,86 @@ string Manager::GetCs2GBS(const signed char gbs) const
 	}
 	z <<= 16;
 
+	std::map<FeedbackID,Cs2LayoutFeedback> layoutFeedbacks;
+	{
+		std::lock_guard<std::mutex> guard(feedbackMutex);
+		for (auto& feedback : feedbacks)
+		{
+			Cs2LayoutFeedback& layoutFeedback = layoutFeedbacks[feedback.first];
+			layoutFeedback.posX = feedback.second->GetPosX();
+			layoutFeedback.posY = feedback.second->GetPosY();
+			layoutFeedback.posZ = feedback.second->GetPosZ();
+			layoutFeedback.visible = feedback.second->GetVisible();
+			layoutFeedback.article = feedback.second->GetPin() + 1000 * feedback.second->GetBus();
+			layoutFeedback.device = feedback.second->GetDevice();
+		}
+	}
+
+	Cs2LayoutPage cells;
+	std::set<TrackID> tracksWithFeedback;
 	{
 		std::lock_guard<std::mutex> guard(trackMutex);
 		for (auto& track : tracks)
 		{
-			if (gbs == track.second->GetPosZ())
+			if (gbs == track.second->GetPosZ() && track.second->GetVisible())
 			{
-				out += "\nelement";
-				const unsigned int id = z + (track.second->GetPosX() << 8) + track.second->GetPosY();
-				out += "\n .id=0x" + Utils::Integer::IntegerToHex(id);
-				out += "\n .typ=";
-				switch(track.second->GetTrackType())
-				{
-					case TrackTypeTurn:
-						out += "bogen";
-						break;
-
-					case TrackTypeEnd:
-					case TrackTypeLink:
-						out += "prellbock";
-						break;
-
-					case TrackTypeTunnelEnd:
-						out += "prellbock";
-						break;
-
-					case TrackTypeStraight:
-					case TrackTypeBridge:
-					case TrackTypeTunnel:
-					case TrackTypeCrossingLeft:
-					case TrackTypeCrossingRight:
-					case TrackTypeCrossingSymetric:
-					default:
-						out += "gerade";
-						break;
-				}
-				out += "\n .drehung=" + to_string(track.second->GetRotation() & 0x01);
-				out += "\n .artikel=-1";
+				Cs2LayoutAddTrack(cells, track.second);
 			}
+		}
+		for (auto& track : tracks)
+		{
+			if (gbs != track.second->GetPosZ() || !track.second->GetVisible())
+			{
+				continue;
+			}
+			for (auto& relation : track.second->GetFeedbacks())
+			{
+				auto feedback = layoutFeedbacks.find(relation->ObjectID2());
+				if (feedback == layoutFeedbacks.end())
+				{
+					continue;
+				}
+				Cs2LayoutAddFeedback(cells, feedback->second, track.second->GetMainID(), tracksWithFeedback);
+				tracksWithFeedback.insert(track.second->GetMainID());
+				layoutFeedbacks.erase(feedback);
+			}
+		}
+		for (auto& track : tracks)
+		{
+			if (gbs != track.second->GetPosZ() || !track.second->GetVisible() || !track.second->GetShowName())
+			{
+				continue;
+			}
+			const int height = track.second->GetHeight();
+			for (int nr = 0; nr < height; ++nr)
+			{
+				// from left to right or from top to bottom
+				const LayoutRotation rotation = track.second->GetRotation();
+				const bool reverse = (rotation == LayoutItem::Rotation90 || rotation == LayoutItem::Rotation180);
+				auto cell = cells.find(Cs2LayoutCellOfItem(track.second, reverse ? height - 1 - nr : nr));
+				if (cell != cells.end() && cell->second.type == "gerade")
+				{
+					const string& displayName = track.second->GetDisplayName();
+					cell->second.text = (displayName.empty() ? track.second->GetName() : displayName);
+					break;
+				}
+			}
+		}
+	}
+	for (auto& feedback : layoutFeedbacks)
+	{
+		if (gbs == feedback.second.posZ)
+		{
+			Cs2LayoutAddFeedback(cells, feedback.second, TrackNone, tracksWithFeedback);
 		}
 	}
 	{
 		std::lock_guard<std::mutex> guard(accessoryMutex);
 		for (auto& accessory : accessories)
 		{
-			if (gbs == accessory.second->GetPosZ())
+			if (gbs == accessory.second->GetPosZ() && accessory.second->GetVisible())
 			{
-				out += "\nelement";
-				const unsigned int id = z + (accessory.second->GetPosX() << 8) + accessory.second->GetPosY();
-				out += "\n .id=0x" + Utils::Integer::IntegerToHex(id);
-				out += "\n .typ=k84_einfach";
-				out += "\n .artikel=" + to_string(accessory.second->GetAddress());
+				Cs2LayoutAdd(cells, accessory.second, 0, "k84_einfach", 0).article = Cs2LayoutArticle(accessory.second);
 			}
 		}
 	}
@@ -6611,44 +6836,107 @@ string Manager::GetCs2GBS(const signed char gbs) const
 		std::lock_guard<std::mutex> guard(switchMutex);
 		for (auto& mySwitch : switches)
 		{
-			if (gbs == mySwitch.second->GetPosZ())
+			if (gbs != mySwitch.second->GetPosZ() || !mySwitch.second->GetVisible())
 			{
-				out += "\nelement";
-				const unsigned int id = z + (mySwitch.second->GetPosX() << 8) + mySwitch.second->GetPosY();
-				out += "\n .id=0x" + Utils::Integer::IntegerToHex(id);
-				out += "\n .typ=";
-				switch(mySwitch.second->GetAccessoryType())
-				{
-					case SwitchTypeLeft:
-						out += "linksweiche";
-						break;
+				continue;
+			}
+			const int article = Cs2LayoutArticle(mySwitch.second);
+			// the state on the bus, CS2 clients do not know inverted accessories
+			const unsigned int state = mySwitch.second->GetInvertedAccessoryState();
+			string type;
+			switch (mySwitch.second->GetAccessoryType())
+			{
+				case SwitchTypeMaerklinLeft:
+					Cs2LayoutAddDouble(cells, mySwitch.second, "linksweiche", article, state);
+					continue;
 
-					case SwitchTypeRight:
-						out += "rechtsweiche";
-						break;
+				case SwitchTypeMaerklinRight:
+					Cs2LayoutAddDouble(cells, mySwitch.second, "rechtsweiche", article, state);
+					continue;
 
-					case SwitchTypeThreeWay:
-						out += "dreiwegweiche";
-						break;
+				case SwitchTypeRight:
+					type = "rechtsweiche";
+					break;
 
-					case SwitchTypeMaerklinLeft:
-						out += "dkw3_li";
-						break;
+				case SwitchTypeThreeWay:
+					type = "dreiwegweiche";
+					break;
 
-					case SwitchTypeMaerklinRight:
-						out += "dkw3_re";
-						break;
-
-					default:
-						break;
-				}
-				out += "\n .drehung=" + to_string(mySwitch.second->GetRotation());
-				out += "\n .artikel=" + to_string(mySwitch.second->GetAddress());
-				out += "\n .zustand=" + to_string(mySwitch.second->GetAccessoryState());
+				case SwitchTypeLeft:
+				default:
+					type = "linksweiche";
+					break;
+			}
+			Cs2LayoutElement& element = Cs2LayoutAdd(cells, mySwitch.second, 0, type, Cs2LayoutRotation(mySwitch.second, 0));
+			element.article = article;
+			element.hasState = true;
+			element.state = state;
+		}
+	}
+	{
+		std::lock_guard<std::mutex> guard(textMutex);
+		for (auto& text : texts)
+		{
+			const Cs2LayoutCell position(text.second->GetPosY(), text.second->GetPosX());
+			if (gbs == text.second->GetPosZ() && text.second->GetVisible() && !cells.count(position))
+			{
+				cells[position].text = text.second->GetName();
 			}
 		}
 	}
+
+	for (auto& cell : cells)
+	{
+		const int row = cell.first.first;
+		const int column = cell.first.second;
+		if (row < 0 || row > 0xFF || column < 0 || column > 0xFF)
+		{
+			continue;
+		}
+		const Cs2LayoutElement& element = cell.second;
+		out += "\nelement\n .id=0x" + Utils::Integer::IntegerToHex(z + (row << 8) + column);
+		if (!element.type.empty())
+		{
+			out += "\n .typ=" + element.type;
+		}
+		if (element.rotation)
+		{
+			out += "\n .drehung=" + to_string(element.rotation);
+		}
+		out += "\n .artikel=" + to_string(element.article);
+		if (element.device)
+		{
+			out += "\n .deviceId=0x" + Utils::Integer::IntegerToHex(element.device);
+		}
+		if (element.hasState)
+		{
+			out += "\n .zustand=" + to_string(element.state);
+		}
+		if (!element.text.empty())
+		{
+			out += "\n .text=" + element.text;
+		}
+	}
 	return out + "\n";
+}
+
+bool Manager::GetFeedbackBusState(const ControlID controlID,
+	const FeedbackPin pin,
+	const FeedbackDevice device,
+	const FeedbackBus bus,
+	bool& occupied) const
+{
+	std::lock_guard<std::mutex> guard(feedbackMutex);
+	for (auto& f : feedbacks)
+	{
+		const Feedback* feedback = f.second;
+		if (feedback->CheckControl(controlID, device, bus) && (feedback->GetPin() == pin))
+		{
+			occupied = ((feedback->GetState() == Feedback::FeedbackStateOccupied) != feedback->GetInverted());
+			return true;
+		}
+	}
+	return false;
 }
 
 /***************************

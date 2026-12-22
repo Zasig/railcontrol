@@ -455,6 +455,7 @@ namespace Hardware { namespace Protocols
 			void ParseCommandConfigDataNext(const unsigned char* const buffer,
 				struct CanFile* canFile);
 
+			void ParseCommandS88Event(const unsigned char* const buffer);
 			void ParseResponseS88Event(const unsigned char* const buffer);
 			void ParseResponseReadConfig(const unsigned char* const buffer);
 			void ParseResponsePing(const unsigned char* const buffer);

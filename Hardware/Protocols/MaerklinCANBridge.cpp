@@ -28,6 +28,7 @@ namespace Hardware { namespace Protocols
 	std::atomic<const void*> MaerklinCANBridge::busOwner(nullptr);
 	MaerklinCANBridge::FrameHandler MaerklinCANBridge::busHandler;
 	MaerklinCANBridge::FrameHandler MaerklinCANBridge::parseHandler;
+	thread_local const MaerklinCANBridge::FileHandler* MaerklinCANBridge::requesterFileHandler = nullptr;
 
 	std::mutex MaerklinCANBridge::networkMutex;
 	MaerklinCANBridge::FrameHandler MaerklinCANBridge::networkHandler;
@@ -36,12 +37,14 @@ namespace Hardware { namespace Protocols
 	MaerklinCANBridge::FrameHandler MaerklinCANBridge::updaterHandler;
 	std::atomic_bool MaerklinCANBridge::updateMode(false);
 
-	std::atomic<long long> MaerklinCANBridge::lastBootloaderActivity(0);
+	std::atomic<long long> MaerklinCANBridge::bootloaderQuietUntil(0);
 	std::atomic_bool MaerklinCANBridge::bootloaderActiveLogged(false);
 
 	// bootloader requests of a network client keep RailControl quiet for this time
 	// long enough that a stalled updater is never interrupted by a "start application" answer
 	static const long long BootloaderQuietTime = 300000; // ms
+	// a query without data is also sent by cs2.exe at every start, an updater continues within this time
+	static const long long BootloaderQueryQuietTime = 10000; // ms
 
 	static long long NowMs()
 	{
@@ -133,7 +136,7 @@ namespace Hardware { namespace Protocols
 		networkHandler = nullptr;
 	}
 
-	bool MaerklinCANBridge::SendToBus(const unsigned char* buffer)
+	bool MaerklinCANBridge::SendToBus(const unsigned char* buffer, const FileHandler& sendFile)
 	{
 		if (updateMode)
 		{
@@ -147,7 +150,19 @@ namespace Hardware { namespace Protocols
 			return false;
 		}
 		busHandler(buffer);
+		requesterFileHandler = sendFile ? &sendFile : nullptr;
 		parseHandler(buffer);
+		requesterFileHandler = nullptr;
+		return true;
+	}
+
+	bool MaerklinCANBridge::SendFileToRequester(const Frames& frames)
+	{
+		if (!requesterFileHandler)
+		{
+			return false;
+		}
+		(*requesterFileHandler)(frames);
 		return true;
 	}
 
@@ -162,8 +177,13 @@ namespace Hardware { namespace Protocols
 		{
 			return;
 		}
-		lastBootloaderActivity = NowMs();
-		if (!bootloaderActiveLogged.exchange(true))
+		const bool isQuery = isBootloader && (length == 0);
+		const long long quietUntil = NowMs() + (isQuery ? BootloaderQueryQuietTime : BootloaderQuietTime);
+		if (quietUntil > bootloaderQuietUntil)
+		{
+			bootloaderQuietUntil = quietUntil;
+		}
+		if (!isQuery && !bootloaderActiveLogged.exchange(true))
 		{
 			Logger::Logger::GetLogger("CS2Gateway")->Info(Languages::TextCS2GatewayUpdaterActive);
 		}
@@ -171,8 +191,7 @@ namespace Hardware { namespace Protocols
 
 	bool MaerklinCANBridge::IsExternalBootloaderActive()
 	{
-		const long long last = lastBootloaderActivity;
-		if (last && (NowMs() - last < BootloaderQuietTime))
+		if (NowMs() < bootloaderQuietUntil)
 		{
 			return true;
 		}
