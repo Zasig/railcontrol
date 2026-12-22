@@ -854,6 +854,11 @@ namespace Hardware { namespace Protocols
 		MaerklinCANBridge::FrameOnBus(this, buffer, false);
 	}
 
+	bool MaerklinCANCommon::IsUpdateMode()
+	{
+		return MaerklinCANBridge::IsUpdateMode();
+	}
+
 	void MaerklinCANCommon::Parse(const unsigned char* buffer)
 	{
 		MaerklinCANBridge::FrameOnBus(this, buffer, true);

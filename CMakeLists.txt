@@ -164,6 +164,8 @@ Hardware/Protocols/EsuCAN.h
 Hardware/Protocols/LocoNet.cpp
 Hardware/Protocols/LocoNet.h
 Hardware/Protocols/LocoNetLocoCache.h
+Hardware/Protocols/GleisboxUpdater.cpp
+Hardware/Protocols/GleisboxUpdater.h
 Hardware/Protocols/MaerklinCAN.h
 Hardware/Protocols/MaerklinCANBridge.cpp
 Hardware/Protocols/MaerklinCANBridge.h

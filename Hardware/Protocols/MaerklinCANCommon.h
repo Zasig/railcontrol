@@ -497,6 +497,11 @@ namespace Hardware { namespace Protocols
 
 			inline void SendInternal(const unsigned char* buffer)
 			{
+				if (IsUpdateMode())
+				{
+					// firmware update mode: RailControl sends nothing to the bus
+					return;
+				}
 				logger->HexOut(buffer, 5 + ParseLength(buffer));
 				Send(buffer);
 				FrameSentToBus(buffer);
@@ -505,6 +510,7 @@ namespace Hardware { namespace Protocols
 			// forwards frames sent by RailControl to the CS2 gateway
 			void FrameSentToBus(const unsigned char* buffer);
 
+			static bool IsUpdateMode();
 			virtual void Send(const unsigned char* buffer) = 0;
 
 			CanUid uid;

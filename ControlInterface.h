@@ -98,6 +98,10 @@ class ControlInterface
 		{
 		}
 
+		virtual void FirmwareStatus(__attribute__((unused)) const std::string& text)
+		{
+		}
+
 		// a short message for the user, shown in the status line
 		virtual void Info(__attribute__((unused)) const std::string& text)
 		{

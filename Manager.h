@@ -42,6 +42,11 @@ along with RailControl; see the file LICENCE. If not see
 #include "Logger/Logger.h"
 #include "Storage/StorageHandler.h"
 
+namespace Hardware { namespace Protocols
+{
+	class GleisboxUpdater;
+}}
+
 class Manager
 {
 	public:
@@ -56,6 +61,17 @@ class Manager
 
 		// logs the text and shows it to the user
 		void Info(const std::string& text);
+
+		// firmware update of Maerklin CAN devices (Gleisbox)
+		// In update mode all locos are stopped, the booster is off and RailControl as well as
+		// network clients send nothing to the Maerklin CAN bus. The mode survives a restart.
+		bool FirmwareUpdateMode() const;
+		bool SetFirmwareUpdateMode(const bool on, std::string& result);
+		bool FirmwareGleisboxCheck(const std::string& fileName, std::string& report);
+		bool FirmwareGleisboxStart(const std::string& fileName, std::string& report);
+		bool FirmwareUpdateRunning() const;
+		std::string FirmwareUpdateLastStatus() const;
+		std::string FirmwareGleisboxFile() const;
 
 		// booster
 		inline BoosterState Booster() const
@@ -932,6 +948,10 @@ class Manager
 		DataModel::ObjectIdentifier GetIdentifierOfServerAccessoryAddress(const Address serverAddress) const;
 
 	private:
+		void FirmwareStatus(const std::string& text);
+
+		Hardware::Protocols::GleisboxUpdater* gleisboxUpdater;
+
 		bool ControlIsOfHardwareType(const ControlID controlID, const HardwareType hardwareType);
 
 		ControlInterface* GetControl(const ControlID controlID) const;

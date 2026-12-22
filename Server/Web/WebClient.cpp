@@ -709,6 +709,14 @@ namespace Server { namespace Web
 			{
 				HandleWdpImport();
 			}
+			else if (cmd.compare("firmwareupdate") == 0)
+			{
+				HandleFirmwareUpdate();
+			}
+			else if (cmd.compare("firmwareaction") == 0)
+			{
+				HandleFirmwareAction(arguments);
+			}
 			else if (cmd.compare("wdpimportreport") == 0)
 			{
 				HandleWdpImportReport();
@@ -3814,6 +3822,107 @@ namespace Server { namespace Web
 		ReplyResponse(ResponseInfo, Languages::TextSettingsSaved);
 	}
 
+	void WebClient::HandleFirmwareUpdate()
+	{
+		enum FirmwareAction : int
+		{
+			FirmwareActionModeOff = 0,
+			FirmwareActionModeOn = 1,
+			FirmwareActionCheck = 2,
+			FirmwareActionStart = 3
+		};
+		const bool updateMode = manager.FirmwareUpdateMode();
+		HtmlTag content;
+		content.AddChildTag(HtmlTag("h1").AddContent(Languages::TextFirmwareUpdate).AddId("popup_title"));
+		HtmlTag formContent("form");
+		formContent.AddId("editform");
+		formContent.AddChildTag(HtmlTagInputHidden("cmd", "firmwareaction"));
+		formContent.AddChildTag(HtmlTag("p").AddContent(Languages::GetText(updateMode ? Languages::TextFirmwareUpdateModeOn : Languages::TextFirmwareUpdateModeOff)));
+		const string lastStatus = manager.FirmwareUpdateLastStatus();
+		if (lastStatus.size())
+		{
+			formContent.AddChildTag(HtmlTag("p").AddContent(lastStatus));
+		}
+		std::map<int,Languages::TextSelector> actions;
+		int defaultAction;
+		if (updateMode)
+		{
+			actions[FirmwareActionCheck] = Languages::TextFirmwareCheck;
+			actions[FirmwareActionStart] = Languages::TextFirmwareStart;
+			actions[FirmwareActionModeOff] = Languages::TextFirmwareUpdateModeTurnOff;
+			defaultAction = FirmwareActionCheck;
+		}
+		else
+		{
+			actions[FirmwareActionModeOn] = Languages::TextFirmwareUpdateModeTurnOn;
+			defaultAction = FirmwareActionModeOn;
+		}
+		HtmlTag action("div");
+		action.AddChildTag(HtmlTagLabel(Languages::TextFirmwareAction, "s_action"));
+		action.AddChildTag(HtmlTagSelect("action", actions, defaultAction));
+		formContent.AddChildTag(action);
+		if (updateMode)
+		{
+			string fileName = manager.FirmwareGleisboxFile();
+			if (fileName.empty())
+			{
+				fileName = "016-gb2.bin";
+			}
+			formContent.AddChildTag(HtmlTagInputTextWithLabel("file", Languages::TextFirmwareGleisboxFile, fileName));
+			formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("confirm", Languages::TextFirmwareConfirm, "true", false));
+		}
+		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(formContent));
+		content.AddChildTag(HtmlTagButtonCancel());
+		content.AddChildTag(HtmlTagButtonOK());
+		ReplyHtmlWithHeader(content);
+	}
+
+	void WebClient::HandleFirmwareAction(const map<string, string>& arguments)
+	{
+		const int action = Utils::Utils::GetIntegerMapEntry(arguments, "action", -1);
+		const string fileName = Utils::Utils::GetStringMapEntry(arguments, "file");
+		string result;
+		switch (action)
+		{
+			case 0:
+			{
+				const bool ok = manager.SetFirmwareUpdateMode(false, result);
+				ReplyResponse(ok ? ResponseInfo : ResponseError, result);
+				return;
+			}
+
+			case 1:
+			{
+				const bool ok = manager.SetFirmwareUpdateMode(true, result);
+				ReplyResponse(ok ? ResponseInfo : ResponseError, result);
+				return;
+			}
+
+			case 2:
+			{
+				const bool ok = manager.FirmwareGleisboxCheck(fileName, result);
+				ReplyResponse(ok ? ResponseInfo : ResponseWarning, result);
+				return;
+			}
+
+			case 3:
+			{
+				if (!Utils::Utils::GetBoolMapEntry(arguments, "confirm", false))
+				{
+					ReplyResponse(ResponseError, Languages::TextFirmwareNotConfirmed);
+					return;
+				}
+				const bool ok = manager.FirmwareGleisboxStart(fileName, result);
+				ReplyResponse(ok ? ResponseInfo : ResponseError, result);
+				return;
+			}
+
+			default:
+				ReplyResponse(ResponseError, Languages::TextFirmwareNeedsUpdateMode);
+				return;
+		}
+	}
+
 	void WebClient::HandleWdpImport()
 	{
 		HtmlTag content;
@@ -4612,6 +4721,7 @@ namespace Server { namespace Web
 		menuConfig.AddId("menu_config");
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"11,1.5 26,1.5 26,35.5 11,35.5\" fill=\"white\" style=\"stroke:black;stroke-width:1;\"/><polygon points=\"14,4.5 23,4.5 23,8.5 14,8.5\" fill=\"white\" style=\"stroke:black;stroke-width:1;\"/><circle cx=\"15.5\" cy=\"12\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"12\" r=\"1\" fill=\"black\"/><circle cx=\"21.5\" cy=\"12\" r=\"1\" fill=\"black\"/><circle cx=\"15.5\" cy=\"15\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"15\" r=\"1\" fill=\"black\"/><circle cx=\"21.5\" cy=\"15\" r=\"1\" fill=\"black\"/><circle cx=\"15.5\" cy=\"18\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"18\" r=\"1\" fill=\"black\"/><circle cx=\"21.5\" cy=\"18\" r=\"1\" fill=\"black\"/><circle cx=\"15.5\" cy=\"21\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"21\" r=\"1\" fill=\"black\"/><circle cx=\"21.5\" cy=\"21\" r=\"1\" fill=\"black\"/><circle cx=\"18.5\" cy=\"28.5\" r=\"5\" fill=\"black\"/></svg>", "controllist", Languages::TextEditControls));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"6,4 22,4 30,12 30,32 6,32\" stroke=\"black\" fill=\"white\"/><polyline points=\"18,10 18,26\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/><polyline points=\"12,20 18,26 24,20\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/></svg>", "wdpimport", Languages::TextWdpImport));
+		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><rect x=\"5\" y=\"9\" width=\"26\" height=\"18\" fill=\"white\" stroke=\"black\"/><polyline points=\"18,24 18,12\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/><polyline points=\"12,18 18,12 24,18\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/><polyline points=\"9,31 9,27 M27,31 27,27\" stroke=\"black\"/><polyline points=\"27,31 27,27\" stroke=\"black\"/></svg>", "firmwareupdate", Languages::TextFirmwareUpdate));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"0,25 35,25\" fill=\"none\" stroke=\"black\"/><polygon points=\"35,22 6,22 5,19 8,10 35,10\" stroke=\"black\" fill=\"black\"/><polygon points=\"10,12 15,12 15,15 9,15\" fill=\"white\"/><polyline points=\"16,9 20,7 16,5\" stroke=\"black\" fill=\"none\"/><circle cx=\"12\" cy=\"22\" r=\"3\"/><circle cx=\"20\" cy=\"22\" r=\"3\"/></svg>", "locolist", Languages::TextEditLocos));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"0,25 35,25\" fill=\"none\" stroke=\"black\"/><polygon points=\"0,22 0,10 12,10 15,19 14,22\" stroke=\"black\" fill=\"black\"/><polygon points=\"10,12 11,15 5,15 5,12\" fill=\"white\"/><polyline points=\"8,9 4,7 8,5\" stroke=\"black\" fill=\"none\"/><circle cx=\"8\" cy=\"22\" r=\"3\"/><circle cx=\"0\" cy=\"22\" r=\"3\"/><polygon points=\"35,22 21,22 20,19 23,10 35,10\" stroke=\"black\" fill=\"black\"/><polygon points=\"25,12 30,12 30,15 24,15\" fill=\"white\"/><polyline points=\"27,9 31,7 27,5\" stroke=\"black\" fill=\"none\"/><circle cx=\"27\" cy=\"22\" r=\"3\"/><circle cx=\"35\" cy=\"22\" r=\"3\"/><polyline points=\"0,20 35,20\" fill=\"none\" stroke=\"black\"/></svg>", "multipleunitlist", Languages::TextEditMultipleUnits));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"2,31 26,31 35,21 11,21\" fill=\"white\" stroke=\"black\"/><polygon points=\"2,26 26,26 35,16 11,16\" fill=\"white\" stroke=\"black\"/><polygon points=\"2,21 26,21 35,11 11,11\" fill=\"white\" stroke=\"black\"/><polygon points=\"2,16 26,16 35,6 11,6\" fill=\"white\" stroke=\"black\"/></svg>", "layerlist", Languages::TextEditLayers));

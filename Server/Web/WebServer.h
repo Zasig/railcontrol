@@ -61,6 +61,12 @@ namespace Server { namespace Web
 				AddUpdate("info", text);
 			}
 
+			void FirmwareStatus(const std::string& text) override
+			{
+				// shown in the status line
+				AddUpdate("firmwarestatus", text);
+			}
+
 			bool NextUpdate(unsigned int& updateIDClient, std::string& s);
 
 			inline const std::string& GetName() const override

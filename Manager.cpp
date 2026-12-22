@@ -38,6 +38,8 @@ along with RailControl; see the file LICENCE. If not see
 #include "Utils/Integer.h"
 #include "Utils/Sound.h"
 #include "Utils/Utils.h"
+#include "Hardware/Protocols/GleisboxUpdater.h"
+#include "Hardware/Protocols/MaerklinCANBridge.h"
 #include "Server/CS2/CS2Gateway.h"
 #include "Server/CS2/CS2Server.h"
 #include "Server/Web/WebServer.h"
@@ -88,6 +90,7 @@ Manager::Manager(Config& config)
 	unknownRoute(Languages::GetText(Languages::TextRouteDoesNotExist)),
 	unknownSignal(Languages::GetText(Languages::TextSignalDoesNotExist))
 {
+	gleisboxUpdater = nullptr;
 	StorageParams storageParams;
 	storageParams.module = "Sqlite";
 	storageParams.filename = config.getStringValue("dbfilename", "railcontrol.sqlite");
@@ -133,6 +136,18 @@ Manager::Manager(Config& config)
 	{
 		controls[ControlIdCS2Server] = new Server::CS2::CS2Server(*this, cs2tcpserver, cs2udpserver);
 		serverEnabled = true;
+	}
+
+	// the firmware update mode must be active before the hardware starts,
+	// otherwise RailControl would start a Gleisbox that waits in its bootloader after an interrupted update
+	gleisboxUpdater = new Hardware::Protocols::GleisboxUpdater(
+		[this](const std::string& text) { FirmwareStatus(text); },
+		[this](const bool incomplete) { storage->SaveSetting("FirmwareGleisboxIncomplete", incomplete ? "1" : "0"); });
+	if (Utils::Utils::StringToBool(storage->GetSetting("FirmwareUpdateMode")))
+	{
+		Hardware::Protocols::MaerklinCANBridge::SetUpdateMode(true);
+		boosterState = BoosterStateStop;
+		logger->Info(Languages::TextFirmwareUpdateModeOn);
 	}
 
 	storage->AllHardwareParams(hardwareParams);
@@ -277,6 +292,10 @@ Manager::Manager(Config& config)
 
 Manager::~Manager()
 {
+	// stops a running firmware update, the update mode stays stored
+	delete gleisboxUpdater;
+	gleisboxUpdater = nullptr;
+
 	while (!LocoBaseStopAll())
 	{
 		Utils::Utils::SleepForSeconds(1);
@@ -381,6 +400,86 @@ Manager::~Manager()
 	storage = nullptr;
 }
 
+bool Manager::FirmwareUpdateMode() const
+{
+	return Hardware::Protocols::MaerklinCANBridge::IsUpdateMode();
+}
+
+bool Manager::SetFirmwareUpdateMode(const bool on, string& result)
+{
+	if (on == FirmwareUpdateMode())
+	{
+		result = Languages::GetText(on ? Languages::TextFirmwareUpdateModeOn : Languages::TextFirmwareUpdateModeOff);
+		return true;
+	}
+	if (on)
+	{
+		// stop everything while RailControl may still send
+		LocoBaseStopAllImmediately(ControlTypeInternal);
+		Booster(ControlTypeInternal, BoosterStateStop);
+		Utils::Utils::SleepForMilliseconds(500);
+		storage->SaveSetting("FirmwareUpdateMode", "1");
+		Hardware::Protocols::MaerklinCANBridge::SetUpdateMode(true);
+		logger->Info(Languages::TextFirmwareUpdateModeTurnedOn);
+		FirmwareStatus(Languages::GetText(Languages::TextFirmwareUpdateModeTurnedOn));
+		result = Languages::GetText(Languages::TextFirmwareUpdateModeOn);
+		return true;
+	}
+	if (gleisboxUpdater && gleisboxUpdater->IsRunning())
+	{
+		result = Languages::GetText(Languages::TextFirmwareUpdateModeStillRunning);
+		return false;
+	}
+	if (Utils::Utils::StringToBool(storage->GetSetting("FirmwareGleisboxIncomplete")))
+	{
+		// RailControl would start the application of the Gleisbox with incomplete firmware
+		result = Languages::GetText(Languages::TextFirmwareUpdateModeIncomplete);
+		return false;
+	}
+	Hardware::Protocols::MaerklinCANBridge::SetUpdateMode(false);
+	storage->SaveSetting("FirmwareUpdateMode", "0");
+	logger->Info(Languages::TextFirmwareUpdateModeTurnedOff);
+	FirmwareStatus(Languages::GetText(Languages::TextFirmwareUpdateModeTurnedOff));
+	result = Languages::GetText(Languages::TextFirmwareUpdateModeOff);
+	return true;
+}
+
+bool Manager::FirmwareGleisboxCheck(const string& fileName, string& report)
+{
+	storage->SaveSetting("FirmwareGleisboxFile", fileName);
+	return gleisboxUpdater && gleisboxUpdater->Check(fileName, report);
+}
+
+bool Manager::FirmwareGleisboxStart(const string& fileName, string& report)
+{
+	storage->SaveSetting("FirmwareGleisboxFile", fileName);
+	return gleisboxUpdater && gleisboxUpdater->Start(fileName, report);
+}
+
+bool Manager::FirmwareUpdateRunning() const
+{
+	return gleisboxUpdater && gleisboxUpdater->IsRunning();
+}
+
+string Manager::FirmwareUpdateLastStatus() const
+{
+	return gleisboxUpdater ? gleisboxUpdater->LastStatus() : "";
+}
+
+string Manager::FirmwareGleisboxFile() const
+{
+	return storage ? storage->GetSetting("FirmwareGleisboxFile") : "";
+}
+
+void Manager::FirmwareStatus(const string& text)
+{
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		control.second->FirmwareStatus(text);
+	}
+}
+
 void Manager::Info(const string& text)
 {
 	logger->Info(Languages::TextPlainMessage, text);
@@ -409,6 +508,12 @@ void Manager::Booster(const ControlType controlType, const BoosterState state)
 {
 	if (!run)
 	{
+		return;
+	}
+	if (state == BoosterStateGo && FirmwareUpdateMode())
+	{
+		// nothing is sent to the bus in update mode, the track stays off
+		Warning(Languages::TextFirmwareUpdateModeOn);
 		return;
 	}
 	boosterState = state;
