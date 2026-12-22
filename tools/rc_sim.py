@@ -101,6 +101,14 @@ class Sim:
     def feedback(self, fid, on):
         self.get(cmd='feedbackstate', feedback=fid, state='occupied' if on else 'free')
 
+    def split_place(self, text):
+        """'TRACK' or 'TRACK=LOCO' -> track name, loco ID or None"""
+        name, _, loco_name = text.partition('=')
+        if not loco_name:
+            return name, None
+        ids = [l for l, loco in self.layout.locos.items() if loco['name'] == loco_name]
+        return name, ids[0] if ids else 0
+
     def place(self, nr_locos, seed, first_tracks=()):
         lay = self.layout
         rnd = random.Random(seed)
@@ -109,7 +117,13 @@ class Sim:
         rnd.shuffle(locos)
         locos = sorted(l for l in lay.locos if l >= MULTIPLE_UNIT_PREFIX) + locos
         placed = []
-        tracks = [lay.track_by_name[name] for name in first_tracks]
+        tracks = []
+        for number, text in enumerate(first_tracks):
+            name, loco = self.split_place(text)
+            tracks.append(lay.track_by_name[name])
+            if loco:
+                locos.remove(loco)
+                locos.insert(number, loco)
         tracks += [t for t in lay.blocks() if t not in tracks]
         for loco, track in zip(locos, tracks):
             route = next(r for r in lay.auto.values() if int(r['fromTrack']) == track)
@@ -171,7 +185,8 @@ class Sim:
                 text = text[:pos] + '\0' * len(name) + text[pos + len(name):]
         return [rid for _, rid in sorted(found)]
 
-    def run(self, nr_locos, duration, seed, first_tracks=(), stall_s=60, journey=0, after='stop'):
+    def run(self, nr_locos, duration, seed, first_tracks=(), stall_s=60, journey=0, after='stop', timetable=0,
+            timetable_args=None):
         lay = self.layout
         log = open(self.logfile, encoding='utf-8', errors='replace')
         log.seek(0, 2)
@@ -183,7 +198,11 @@ class Sim:
         for t in threads:
             t.start()
         self.get(cmd='booster', on='true')
-        for number, (name, track) in enumerate(placed):
+        if timetable:
+            # the timetable starts the placed locos
+            answer = self.get(cmd='timetablestart', timetable=timetable, **timetable_args)
+            print(f'timetable {timetable}:', re.sub(r'<[^>]*>', '', answer).strip(), flush=True)
+        for number, (name, track) in enumerate(placed if not timetable else []):
             if journey and number == 0:
                 # the first placed loco drives the journey, it has to be placed on its start track
                 answer = self.get(cmd='locostartjourney', track=track, journey=journey, after=after)
@@ -195,9 +214,14 @@ class Sim:
         end = time.time() + duration
         loco_last = dict.fromkeys(loco_names, time.time())
         stalled = {}
-        while time.time() < end:
+        stopper = None
+        while stopper is None or (stopper.is_alive() and time.time() < end + 120):
+            if stopper is None and time.time() >= end:
+                # stop all: the locos drive to their destination, a route may have been started just before
+                stopper = threading.Thread(target=lambda: self.get(cmd='stopall', timeout=120), daemon=True)
+                stopper.start()
             for n, t in loco_last.items():
-                if n not in stalled and time.time() - t > stall_s:
+                if stopper is None and n not in stalled and time.time() - t > stall_s:
                     stalled[n] = time.strftime('%H:%M:%S')
             line = log.readline()
             if not line:
@@ -218,12 +242,11 @@ class Sim:
                         self.queues[loco].append(rid)
             elif BAD.search(line):
                 self.problems.append(line.strip()[11:])
-        # stop all: the locos drive to their destination, keep simulating meanwhile
-        stopper = threading.Thread(target=lambda: self.get(cmd='stopall', timeout=120), daemon=True)
-        stopper.start()
-        stopper.join(120)
+        stopped = time.time() - end
         self.stop_event.set()
         self.report(stalled)
+        print(f'=== all locos stopped after {stopped:.0f} s' if not stopper.is_alive()
+              else '=== locos not stopped within 120 s')
 
     def report(self, stalled):
         lay = self.layout
@@ -249,7 +272,12 @@ def main():
     ap.add_argument('--step', type=float, default=1.0, help='seconds between feedback events')
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--place', action='append', default=[], metavar='TRACK',
-                    help='place a loco on this track first (repeatable)')
+                    help='place a loco on this track first (repeatable), TRACK=LOCO chooses the loco')
+    ap.add_argument('--timetable', type=int, default=0, metavar='ID',
+                    help='start this timetable, it starts the placed locos')
+    ap.add_argument('--weekday', type=int, default=0, help='day the timetable starts, 0 is Monday')
+    ap.add_argument('--time', default='', help='time the timetable starts (hh:mm)')
+    ap.add_argument('--factor', type=int, default=0, help='model minutes per real minute')
     ap.add_argument('--journey', type=int, default=0, metavar='ID',
                     help='the loco placed first drives this journey instead of automode')
     ap.add_argument('--after', default='stop', choices=('stop', 'automode', 'repeat'),
@@ -258,10 +286,17 @@ def main():
     sim = Sim(args)
     if not sim.layout.auto:
         sys.exit('no automode routes in the database')
-    unknown = [t for t in args.place if t not in sim.layout.track_by_name]
+    places = [(t, sim.split_place(t)) for t in args.place]
+    unknown = [t for t, (track, loco) in places if track not in sim.layout.track_by_name or loco == 0]
     if unknown:
-        sys.exit('unknown tracks: ' + ', '.join(unknown))
-    sim.run(args.locos, args.duration, args.seed, args.place, journey=args.journey, after=args.after)
+        sys.exit('unknown tracks or locos: ' + ', '.join(unknown))
+    timetable_args = {'weekday': args.weekday}
+    if args.time:
+        timetable_args['time'] = args.time
+    if args.factor:
+        timetable_args['factor'] = args.factor
+    sim.run(args.locos, args.duration, args.seed, args.place, journey=args.journey, after=args.after,
+            timetable=args.timetable, timetable_args=timetable_args)
 
 
 if __name__ == '__main__':
