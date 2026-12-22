@@ -1598,10 +1598,7 @@ namespace Hardware { namespace Protocols
 		{
 			return;
 		}
-		if (!canFile->data)
-		{
-			return;
-		}
+		// An entry without data exists if the first frame of a transfer was missed, it has to be erased too
 		free(canFile->data);
 		canFiles.erase(canFiles.begin() + (canFile - canFiles.data()));
 	}
