@@ -252,7 +252,11 @@ class Manager
 			const TrainType type,
 			const std::vector<DataModel::LocoFunctionEntry>& locoFunctions,
 			const std::vector<DataModel::Relation*>& slaves,
+			const std::vector<DataModel::Relation*>& wagons,
 			std::string& result);
+
+		// the wagons of a multiple unit (a train), empty if it has none
+		const std::vector<WagonID> MultipleUnitWagonIDs(const MultipleUnitID multipleUnitID) const;
 
 		bool MultipleUnitDelete(const MultipleUnitID multipleUnitID,
 			std::string& result);
@@ -779,6 +783,23 @@ class Manager
 			const DataModel::Journey::After after,
 			std::string& result);
 
+		// wagon
+		DataModel::Wagon* GetWagon(const WagonID wagonID) const;
+
+		const std::map<std::string,DataModel::Wagon*> WagonListByName() const;
+
+		// saves the wagon and updates length and train type of the trains with this wagon
+		// wagonID: WagonNone for a new wagon, returns the ID of the saved wagon
+		bool WagonSave(WagonID& wagonID,
+			const std::string& name,
+			const Length length,
+			const TrainType trainType,
+			std::string& result);
+
+		// a wagon of a train can not be deleted
+		bool WagonDelete(const WagonID wagonID,
+			std::string& result);
+
 		// driving profile
 		DataModel::Profile* GetProfile(const ProfileID profileID) const;
 
@@ -974,6 +995,13 @@ class Manager
 		const std::string& GetMultipleUnitName(const MultipleUnitID multipleUnitID) const;
 
 		DataModel::MultipleUnit* GetMultipleUnitInternal(const MultipleUnitID multipleUnitId) const;
+
+		// length and train type of a train (multiple unit with wagons): the sum of the lengths of the locos and
+		// the wagons, the train type of the wagons (passenger with cargo if both are mixed)
+		void TrainOfVehicles(const std::vector<DataModel::Relation*>& slaves,
+			const std::vector<DataModel::Relation*>& wagonRelations,
+			Length& length,
+			TrainType& trainType) const;
 
 	public:
 		// FIXME: make this private
@@ -1379,6 +1407,10 @@ class Manager
 		// journey
 		std::map<JourneyID,DataModel::Journey*> journeys;
 		mutable std::mutex journeyMutex;
+
+		// wagon
+		std::map<WagonID,DataModel::Wagon*> wagons;
+		mutable std::mutex wagonMutex;
 
 		// driving profile
 		std::map<ProfileID,DataModel::Profile*> profiles;

@@ -253,6 +253,12 @@ Manager::Manager(Config& config)
 		logger->Info(Languages::TextLoadedJourney, journey.second->GetID(), journey.second->GetName());
 	}
 
+	storage->AllWagons(wagons);
+	for (auto& wagon : wagons)
+	{
+		logger->Info(Languages::TextLoadedWagon, wagon.second->GetID(), wagon.second->GetName());
+	}
+
 	storage->AllProfiles(profiles);
 	for (auto& profile : profiles)
 	{
@@ -375,6 +381,7 @@ Manager::~Manager()
 	{
 		Storage::TransactionGuard guard(storage);
 		DeleteAllMapEntries(multipleUnits, multipleUnitMutex);
+		DeleteAllMapEntries(wagons, wagonMutex);
 		DeleteAllMapEntries(locos, locoMutex);
 		DeleteAllMapEntries(counters, counterMutex);
 		DeleteAllMapEntries(profiles, profileMutex);
@@ -1755,11 +1762,20 @@ bool Manager::MultipleUnitSave(MultipleUnitID multipleUnitID,
 	const TrainType type,
 	const std::vector<DataModel::LocoFunctionEntry>& locoFunctions,
 	const std::vector<DataModel::Relation*>& slaves,
+	const std::vector<DataModel::Relation*>& wagonRelations,
 	string& result)
 {
 	if (!CheckControlMultipleUnitProtocolAddress(controlID, address, result))
 	{
 		return false;
+	}
+
+	// a train (with wagons) gets its length and train type from its vehicles
+	Length trainLength = length;
+	TrainType trainType = type;
+	if (wagonRelations.size() > 0)
+	{
+		TrainOfVehicles(slaves, wagonRelations, trainLength, trainType);
 	}
 
 	const string newName = CheckObjectName(locos, locoMutex, LocoNone, CheckObjectName(multipleUnits, multipleUnitMutex, multipleUnitID, name.size() == 0 ? Languages::GetText(Languages::TextMultipleUnit) : name));
@@ -1786,6 +1802,10 @@ bool Manager::MultipleUnitSave(MultipleUnitID multipleUnitID,
 			{
 				slave->ObjectID1(multipleUnitID);
 			}
+			for (auto wagon : wagonRelations)
+			{
+				wagon->ObjectID1(multipleUnitID);
+			}
 		}
 
 		multipleUnit->SetName(newName);
@@ -1794,15 +1814,16 @@ bool Manager::MultipleUnitSave(MultipleUnitID multipleUnitID,
 		multipleUnit->SetProtocol(ProtocolNone);
 		multipleUnit->SetAddress(address);
 		multipleUnit->SetServerAddress(serverAddress);
-		multipleUnit->SetLength(length);
+		multipleUnit->SetLength(trainLength);
 		multipleUnit->SetPushpull(pushpull);
 		multipleUnit->SetMaxSpeed(maxSpeed);
 		multipleUnit->SetTravelSpeed(travelSpeed);
 		multipleUnit->SetReducedSpeed(reducedSpeed);
 		multipleUnit->SetCreepingSpeed(creepingSpeed);
-		multipleUnit->SetTrainType(type);
+		multipleUnit->SetTrainType(trainType);
 		multipleUnit->ConfigureFunctions(locoFunctions);
 		multipleUnit->AssignSlaves(slaves);
+		multipleUnit->AssignWagons(wagonRelations);
 
 		// save in db
 		MultipleUnitSave(multipleUnit);
@@ -1814,6 +1835,75 @@ bool Manager::MultipleUnitSave(MultipleUnitID multipleUnitID,
 		control.second->MultipleUnitSettings(multipleUnitID, name, matchKey);
 	}
 	return true;
+}
+
+const vector<WagonID> Manager::MultipleUnitWagonIDs(const MultipleUnitID multipleUnitID) const
+{
+	std::lock_guard<std::mutex> guard(multipleUnitMutex);
+	const MultipleUnit* multipleUnit = GetMultipleUnitInternal(multipleUnitID);
+	if (!multipleUnit)
+	{
+		return vector<WagonID>();
+	}
+	return multipleUnit->GetWagonIDs();
+}
+
+void Manager::TrainOfVehicles(const vector<Relation*>& slaves,
+	const vector<Relation*>& wagonRelations,
+	Length& length,
+	TrainType& trainType) const
+{
+	Length sum = 0;
+	for (auto slave : slaves)
+	{
+		const LocoConfig loco = GetLoco(slave->ObjectID2());
+		sum += loco.GetLength();
+	}
+	TrainType firstType = TrainTypeUnknown;
+	bool passenger = false;
+	bool cargo = false;
+	{
+		std::lock_guard<std::mutex> guard(wagonMutex);
+		for (auto wagonRelation : wagonRelations)
+		{
+			const WagonID wagonID = wagonRelation->ObjectID2();
+			if (wagons.count(wagonID) != 1)
+			{
+				continue;
+			}
+			const Wagon* wagon = wagons.at(wagonID);
+			sum += wagon->GetLength();
+			const TrainType wagonType = wagon->GetTrainType();
+			if (wagonType == TrainTypeUnknown)
+			{
+				continue;
+			}
+			if (firstType == TrainTypeUnknown)
+			{
+				firstType = wagonType;
+			}
+			if (wagonType & TrainTypePassenger)
+			{
+				passenger = true;
+			}
+			else if (wagonType & TrainTypeCargo)
+			{
+				cargo = true;
+			}
+		}
+	}
+	if (sum > 0)
+	{
+		length = sum;
+	}
+	if (passenger && cargo)
+	{
+		trainType = TrainTypePassengerWithCargo;
+	}
+	else if (firstType != TrainTypeUnknown)
+	{
+		trainType = firstType;
+	}
 }
 
 bool Manager::MultipleUnitDelete(const MultipleUnitID multipleUnitID, string& result)
@@ -5611,6 +5701,121 @@ bool Manager::JourneyDelete(const JourneyID journeyID,
 
 	// locos driving the journey have a copy of it
 	delete journey;
+	return true;
+}
+
+/***************************
+* Wagon                    *
+***************************/
+
+Wagon* Manager::GetWagon(const WagonID wagonID) const
+{
+	std::lock_guard<std::mutex> guard(wagonMutex);
+	if (wagons.count(wagonID) != 1)
+	{
+		return nullptr;
+	}
+	return wagons.at(wagonID);
+}
+
+const map<string,DataModel::Wagon*> Manager::WagonListByName() const
+{
+	map<string,DataModel::Wagon*> out;
+	std::lock_guard<std::mutex> guard(wagonMutex);
+	for (auto& wagon : wagons)
+	{
+		out[wagon.second->GetName()] = wagon.second;
+	}
+	return out;
+}
+
+bool Manager::WagonSave(WagonID& wagonID,
+	const string& name,
+	const Length length,
+	const TrainType trainType,
+	string& result)
+{
+	Wagon* wagon = GetWagon(wagonID);
+	if (!wagon)
+	{
+		wagon = CreateAndAddObject(wagons, wagonMutex);
+	}
+
+	if (!wagon)
+	{
+		result = Languages::GetText(Languages::TextUnableToAddWagon);
+		return false;
+	}
+
+	wagonID = wagon->GetID();
+	{
+		const string checkedName = CheckObjectName(wagons, wagonMutex, wagonID, name.size() == 0 ? Languages::GetText(Languages::TextWagon) : name);
+		std::lock_guard<std::mutex> guard(wagonMutex);
+		wagon->SetName(checkedName);
+		wagon->SetLength(length);
+		wagon->SetTrainType(trainType);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->Save(*wagon);
+	}
+
+	// the trains with this wagon get the new length and train type
+	std::lock_guard<std::mutex> guard(multipleUnitMutex);
+	for (auto& entry : multipleUnits)
+	{
+		MultipleUnit* multipleUnit = entry.second;
+		const vector<WagonID> wagonIDs = multipleUnit->GetWagonIDs();
+		if (std::find(wagonIDs.begin(), wagonIDs.end(), wagonID) == wagonIDs.end())
+		{
+			continue;
+		}
+		Length trainLength = multipleUnit->GetLength();
+		TrainType trainTrainType = multipleUnit->GetTrainType();
+		TrainOfVehicles(multipleUnit->GetSlaves(), multipleUnit->GetWagons(), trainLength, trainTrainType);
+		multipleUnit->SetLength(trainLength);
+		multipleUnit->SetTrainType(trainTrainType);
+		MultipleUnitSave(multipleUnit);
+	}
+	return true;
+}
+
+bool Manager::WagonDelete(const WagonID wagonID,
+	string& result)
+{
+	Wagon* wagon = GetWagon(wagonID);
+	if (!wagon)
+	{
+		result = Languages::GetText(Languages::TextWagonDoesNotExist);
+		return false;
+	}
+
+	{
+		std::lock_guard<std::mutex> guard(multipleUnitMutex);
+		for (auto& entry : multipleUnits)
+		{
+			const vector<WagonID> wagonIDs = entry.second->GetWagonIDs();
+			if (std::find(wagonIDs.begin(), wagonIDs.end(), wagonID) != wagonIDs.end())
+			{
+				result = Logger::Logger::Format(Languages::GetText(Languages::TextWagonIsUsedByTrain), wagon->GetName(), entry.second->GetName());
+				return false;
+			}
+		}
+	}
+
+	{
+		std::lock_guard<std::mutex> guard(wagonMutex);
+		wagons.erase(wagonID);
+	}
+
+	if (storage)
+	{
+		TransactionGuard guard(storage);
+		storage->DeleteWagon(wagonID);
+	}
+	delete wagon;
 	return true;
 }
 

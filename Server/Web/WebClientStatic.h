@@ -144,6 +144,10 @@ namespace Server { namespace Web
 			static std::vector<DataModel::Relation*> ConvertSlaveIDVectorToRelation(Manager& manager,
 				const MultipleUnitID multipleUnitID,
 				const std::vector<LocoID>& slaveIDs);
+
+			static std::vector<DataModel::Relation*> ConvertWagonIDVectorToRelation(Manager& manager,
+				const MultipleUnitID multipleUnitID,
+				const std::vector<WagonID>& wagonIDs);
 	};
 
 }} // namespace Server::Web

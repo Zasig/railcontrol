@@ -785,6 +785,26 @@ namespace Server { namespace Web
 			{
 				cluster.HandleClusterDelete(arguments);
 			}
+			else if (cmd.compare("wagonlist") == 0)
+			{
+				wagon.HandleWagonList();
+			}
+			else if (cmd.compare("wagonedit") == 0)
+			{
+				wagon.HandleWagonEdit(arguments);
+			}
+			else if (cmd.compare("wagonsave") == 0)
+			{
+				wagon.HandleWagonSave(arguments);
+			}
+			else if (cmd.compare("wagonaskdelete") == 0)
+			{
+				wagon.HandleWagonAskDelete(arguments);
+			}
+			else if (cmd.compare("wagondelete") == 0)
+			{
+				wagon.HandleWagonDelete(arguments);
+			}
 			else if (cmd.compare("macrolist") == 0)
 			{
 				macro.HandleMacroList();
@@ -1976,6 +1996,10 @@ namespace Server { namespace Web
 		{
 			options = GetMultipleUnitSlaveOptions();
 		}
+		else if (prefix.compare("wagon") == 0)
+		{
+			options = GetMultipleUnitWagonOptions();
+		}
 		container.AddChildTag(WebClientStatic::HtmlTagSlaveEntry(prefix, priorityString, ObjectNone, options));
 		container.AddChildTag(HtmlTag("div").AddId(prefix + "_new_" + to_string(priority + 1)));
 		ReplyHtmlWithHeader(container);
@@ -1996,6 +2020,16 @@ namespace Server { namespace Web
 		for (auto& loco : allLocos)
 		{
 			options[loco.first] = loco.second.GetLocoID();
+		}
+		return options;
+	}
+
+	map<string,ObjectID> WebClient::GetMultipleUnitWagonOptions() const
+	{
+		map<string, ObjectID> options;
+		for (auto& wagon : manager.WagonListByName())
+		{
+			options[wagon.first] = wagon.second->GetID();
 		}
 		return options;
 	}
@@ -2126,6 +2160,7 @@ namespace Server { namespace Web
 		TrainType trainType = TrainTypeOther;
 		LocoFunctionEntry locoFunctions[NumberOfLocoFunctions];
 		vector<Relation*> slaves;
+		vector<Relation*> wagons;
 
 		if (multipleUnitID != MultipleUnitNone)
 		{
@@ -2146,6 +2181,7 @@ namespace Server { namespace Web
 				trainType = multipleUnit.GetTrainType();
 				multipleUnit.GetFunctionStates(locoFunctions);
 				slaves = WebClientStatic::ConvertSlaveIDVectorToRelation(manager, multipleUnitID, multipleUnit.GetSlaves());
+				wagons = WebClientStatic::ConvertWagonIDVectorToRelation(manager, multipleUnitID, manager.MultipleUnitWagonIDs(multipleUnitID));
 			}
 		}
 		else if (controlID != ControlNone)
@@ -2167,6 +2203,7 @@ namespace Server { namespace Web
 		tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("basic", Languages::TextBasic, true));
 		tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("functions", Languages::TextFunctions));
 		tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("slaves", Languages::TextMultipleUnit));
+		tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("wagons", Languages::TextWagons));
 		tabMenu.AddChildTag(WebClientStatic::HtmlTagTabMenuItem("automode", Languages::TextAutomode));
 		content.AddChildTag(tabMenu);
 
@@ -2187,11 +2224,13 @@ namespace Server { namespace Web
 		basicContent.AddChildTag(HtmlTagInputIntegerWithLabel("length", Languages::TextTrainLength, length, 0, 99999));
 
 		basicContent.AddChildTag(WebClientStatic::HtmlTagSelectTrainType(trainType));
+		basicContent.AddChildTag(HtmlTag("p").AddContent(Languages::TextTrainOfVehiclesHint));
 		formContent.AddChildTag(basicContent);
 
 		formContent.AddChildTag(WebClientStatic::HtmlTagTabFunctions(locoFunctions));
 
 		formContent.AddChildTag(HtmlTagSelectSlave("slave", slaves, GetMultipleUnitSlaveOptions()));
+		formContent.AddChildTag(HtmlTagSelectSlave("wagon", wagons, GetMultipleUnitWagonOptions()));
 
 		formContent.AddChildTag(WebClientStatic::HtmlTagTabAutomode(pushpull, maxSpeed, travelSpeed, reducedSpeed, creepingSpeed));
 
@@ -2462,6 +2501,19 @@ namespace Server { namespace Web
 
 		vector<LocoID> slaveIDs = WebClientStatic::InterpretSlaveData("slave", arguments);
 		vector<Relation*> slaves = WebClientStatic::ConvertSlaveIDVectorToRelation(manager, multipleUnitId, slaveIDs);
+		// the order of the wagons is kept, a wagon can be part of the train only once
+		vector<WagonID> wagonIDs;
+		const unsigned int wagonCount = Utils::Utils::GetIntegerMapEntry(arguments, "wagoncounter", 0);
+		for (unsigned int index = 1; index <= wagonCount; ++index)
+		{
+			const WagonID wagonID = Utils::Utils::GetIntegerMapEntry(arguments, "wagon_id_" + to_string(index), WagonNone);
+			if (wagonID == WagonNone || std::find(wagonIDs.begin(), wagonIDs.end(), wagonID) != wagonIDs.end())
+			{
+				continue;
+			}
+			wagonIDs.push_back(wagonID);
+		}
+		vector<Relation*> wagons = WebClientStatic::ConvertWagonIDVectorToRelation(manager, multipleUnitId, wagonIDs);
 
 		string result;
 
@@ -2480,8 +2532,13 @@ namespace Server { namespace Web
 			type,
 			locoFunctions,
 			slaves,
+			wagons,
 			result))
 		{
+			for (auto wagon : wagons)
+			{
+				delete wagon;
+			}
 			ReplyResponse(ResponseError, result);
 			return;
 		}
@@ -4722,6 +4779,7 @@ namespace Server { namespace Web
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><rect x=\"5\" y=\"9\" width=\"26\" height=\"18\" fill=\"white\" stroke=\"black\"/><polyline points=\"18,24 18,12\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/><polyline points=\"12,18 18,12 24,18\" stroke=\"black\" stroke-width=\"2\" fill=\"none\"/><polyline points=\"9,31 9,27 M27,31 27,27\" stroke=\"black\"/><polyline points=\"27,31 27,27\" stroke=\"black\"/></svg>", "firmwareupdate", Languages::TextFirmwareUpdate));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"0,25 35,25\" fill=\"none\" stroke=\"black\"/><polygon points=\"35,22 6,22 5,19 8,10 35,10\" stroke=\"black\" fill=\"black\"/><polygon points=\"10,12 15,12 15,15 9,15\" fill=\"white\"/><polyline points=\"16,9 20,7 16,5\" stroke=\"black\" fill=\"none\"/><circle cx=\"12\" cy=\"22\" r=\"3\"/><circle cx=\"20\" cy=\"22\" r=\"3\"/></svg>", "locolist", Languages::TextEditLocos));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"0,25 35,25\" fill=\"none\" stroke=\"black\"/><polygon points=\"0,22 0,10 12,10 15,19 14,22\" stroke=\"black\" fill=\"black\"/><polygon points=\"10,12 11,15 5,15 5,12\" fill=\"white\"/><polyline points=\"8,9 4,7 8,5\" stroke=\"black\" fill=\"none\"/><circle cx=\"8\" cy=\"22\" r=\"3\"/><circle cx=\"0\" cy=\"22\" r=\"3\"/><polygon points=\"35,22 21,22 20,19 23,10 35,10\" stroke=\"black\" fill=\"black\"/><polygon points=\"25,12 30,12 30,15 24,15\" fill=\"white\"/><polyline points=\"27,9 31,7 27,5\" stroke=\"black\" fill=\"none\"/><circle cx=\"27\" cy=\"22\" r=\"3\"/><circle cx=\"35\" cy=\"22\" r=\"3\"/><polyline points=\"0,20 35,20\" fill=\"none\" stroke=\"black\"/></svg>", "multipleunitlist", Languages::TextEditMultipleUnits));
+		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"0,25 35,25\" fill=\"none\" stroke=\"black\"/><polygon points=\"3,21 33,21 33,8 3,8\" stroke=\"black\" fill=\"white\"/><polyline points=\"18,8 18,21\" stroke=\"black\" fill=\"none\"/><polyline points=\"0,18 3,18\" stroke=\"black\" fill=\"none\"/><polyline points=\"33,18 36,18\" stroke=\"black\" fill=\"none\"/><circle cx=\"9\" cy=\"22\" r=\"3\"/><circle cx=\"27\" cy=\"22\" r=\"3\"/></svg>", "wagonlist", Languages::TextEditWagons));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polygon points=\"2,31 26,31 35,21 11,21\" fill=\"white\" stroke=\"black\"/><polygon points=\"2,26 26,26 35,16 11,16\" fill=\"white\" stroke=\"black\"/><polygon points=\"2,21 26,21 35,11 11,11\" fill=\"white\" stroke=\"black\"/><polygon points=\"2,16 26,16 35,6 11,6\" fill=\"white\" stroke=\"black\"/></svg>", "layerlist", Languages::TextEditLayers));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"1,12 35,12\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"1,23 35,23\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"3,10 3,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"6,10 6,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"9,10 9,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"12,10 12,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"15,10 15,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"18,10 18,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"21,10 21,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"24,10 24,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"27,10 27,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"30,10 30,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"33,10 33,25\" stroke=\"black\" stroke-width=\"1\"/></svg>", "tracklist", Languages::TextEditTracks));
 		menuConfig.AddChildTag(HtmlTagButtonPopup("<svg width=\"36\" height=\"36\"><polyline points=\"1,12 17,12\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"1,23 17,23\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"19,12 35,12\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"19,23 35,23\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"3,10 3,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"6,10 6,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"9,10 9,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"12,10 12,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"15,10 15,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"21,10 21,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"24,10 24,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"27,10 27,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"30,10 30,25\" stroke=\"black\" stroke-width=\"1\"/><polyline points=\"33,10 33,25\" stroke=\"black\" stroke-width=\"1\"/></svg>", "clusterlist", Languages::TextEditClusters));

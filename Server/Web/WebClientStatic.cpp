@@ -660,4 +660,21 @@ namespace Server { namespace Web
 		}
 		return slaves;
 	}
+
+	vector<DataModel::Relation*> WebClientStatic::ConvertWagonIDVectorToRelation(Manager& manager,
+		const MultipleUnitID multipleUnitID,
+		const vector<WagonID>& wagonIDs)
+	{
+		vector<DataModel::Relation*> wagons;
+		Priority priority = 1;
+		for (auto const & wagonID : wagonIDs)
+		{
+			wagons.push_back(new Relation(&manager,
+				ObjectIdentifier(ObjectTypeMultipleUnit, multipleUnitID),
+				ObjectIdentifier(ObjectTypeWagon, wagonID),
+				Relation::RelationTypeMultipleUnitWagon,
+				priority++));
+		}
+		return wagons;
+	}
 }} // namespace Server::Web

@@ -38,6 +38,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/WebClientCounter.h"
 #include "Server/Web/WebClientTurntable.h"
 #include "Server/Web/WebClientMacro.h"
+#include "Server/Web/WebClientWagon.h"
 #include "Server/Web/WebClientJourney.h"
 #include "Server/Web/WebClientProfile.h"
 #include "Server/Web/WebClientRoute.h"
@@ -92,6 +93,7 @@ namespace Server { namespace Web
 				macro(manager, *this, route),
 				journey(manager, *this),
 				profile(manager, *this),
+				wagon(manager, *this),
 				headOnly(false),
 				buttonID(0)
 			{
@@ -275,6 +277,7 @@ namespace Server { namespace Web
 			HtmlTag HtmlTagInputBitValue(std::string name) const;
 
 			std::map<std::string,ObjectID> GetMultipleUnitSlaveOptions() const;
+			std::map<std::string,ObjectID> GetMultipleUnitWagonOptions() const;
 
 			void HandleAskShutdown();
 			void HandleSelectLoco(const std::map<std::string, std::string>& arguments);
@@ -377,6 +380,7 @@ namespace Server { namespace Web
 			WebClientMacro macro;
 			WebClientJourney journey;
 			WebClientProfile profile;
+			WebClientWagon wagon;
 			bool headOnly;
 			unsigned int buttonID;
 	};

@@ -80,6 +80,7 @@ namespace Storage
 			}
 			const MultipleUnitID multipleUnitID = multipleUnit->GetID();
 			multipleUnit->AssignSlaves(RelationsFrom(DataModel::Relation::RelationTypeMultipleUnitLoco, multipleUnitID));
+			multipleUnit->AssignWagons(RelationsFrom(DataModel::Relation::RelationTypeMultipleUnitWagon, multipleUnitID));
 			multipleUnits[multipleUnitID] = multipleUnit;
 		}
 	}
@@ -87,6 +88,7 @@ namespace Storage
 	void StorageHandler::DeleteMultipleUnit(const MultipleUnitID multipleUnitID)
 	{
 		sqlite.DeleteRelationsFrom(DataModel::Relation::RelationTypeMultipleUnitLoco, multipleUnitID);
+		sqlite.DeleteRelationsFrom(DataModel::Relation::RelationTypeMultipleUnitWagon, multipleUnitID);
 		sqlite.DeleteRelationsTo(ObjectTypeMultipleUnit, multipleUnitID);
 		sqlite.DeleteObject(ObjectTypeMultipleUnit, multipleUnitID);
 	}
@@ -198,6 +200,8 @@ namespace Storage
 		sqlite.SaveObject(ObjectTypeMultipleUnit, multipleUnitID, multipleUnit.GetName(), serialized);
 		sqlite.DeleteRelationsFrom(DataModel::Relation::RelationTypeMultipleUnitLoco, multipleUnitID);
 		SaveRelations(multipleUnit.GetSlaves());
+		sqlite.DeleteRelationsFrom(DataModel::Relation::RelationTypeMultipleUnitWagon, multipleUnitID);
+		SaveRelations(multipleUnit.GetWagons());
 	}
 
 	void StorageHandler::Save(const DataModel::Cluster& cluster)
@@ -388,6 +392,21 @@ namespace Storage
 				continue;
 			}
 			journeys[journey->GetID()] = journey;
+		}
+	}
+
+	void StorageHandler::AllWagons(std::map<WagonID,DataModel::Wagon*>& wagons)
+	{
+		vector<string> serializedObjects;
+		sqlite.ObjectsOfType(ObjectTypeWagon, serializedObjects);
+		for (auto& serializedObject : serializedObjects)
+		{
+			DataModel::Wagon* wagon = new DataModel::Wagon(serializedObject);
+			if (!wagon)
+			{
+				continue;
+			}
+			wagons[wagon->GetID()] = wagon;
 		}
 	}
 

@@ -344,6 +344,7 @@ namespace Import
 			return;
 		}
 		set<string> usedNames;
+		set<string> usedWagonNames;
 		string unknownPropulsion;
 		string locoPropulsions;
 		string wagons;
@@ -358,10 +359,54 @@ namespace Import
 			{
 				name = "WDP " + table.Get(row, "ID");
 			}
+			const Length length = VehicleLength(table.Get(row, "R2"));
 			if (address <= 0 || address > 0xFFFF)
 			{
-				wagons += (wagons.empty() ? "" : ", ") + name;
-				++result.skipped;
+				// a vehicle without decoder is a wagon, the train type is the second column of the vehicle matrix
+				const unsigned int trainTypeMask = ParseLokTyp(table.Get(row, "LokTyp"))[1];
+				TrainType trainType = TrainTypeUnknown;
+				string trainTypeText;
+				for (unsigned int entry = 0; entry < MatrixEntries; ++entry)
+				{
+					if ((trainTypeMask & (1u << entry)) == 0)
+					{
+						continue;
+					}
+					trainTypeText = matrixTexts[MatrixEntries + entry];
+					trainType = MatrixTrainType(trainTypeText);
+					break;
+				}
+				if (trainType == TrainTypeUnknown)
+				{
+					trainType = LocoTrainType(description);
+					trainTypeText = "description \"" + description + "\"";
+				}
+				string wagonName = name;
+				if (usedWagonNames.count(wagonName))
+				{
+					wagonName += " (" + table.Get(row, "ID") + ")";
+				}
+				usedWagonNames.insert(wagonName);
+				const map<string,DataModel::Wagon*> existingWagons = manager.WagonListByName();
+				auto existingWagon = existingWagons.find(wagonName);
+				if (existingWagon != existingWagons.end())
+				{
+					wagonIdsById[table.GetInt(row, "ID")] = existingWagon->second->GetID();
+					result.messages.push_back("Wagon " + wagonName + " skipped: already exists");
+					++result.skipped;
+					continue;
+				}
+				WagonID wagonID = WagonNone;
+				string saveResult;
+				if (!manager.WagonSave(wagonID, wagonName, length, trainType, saveResult))
+				{
+					result.messages.push_back("Wagon " + wagonName + ": " + saveResult);
+					++result.skipped;
+					continue;
+				}
+				wagonIdsById[table.GetInt(row, "ID")] = wagonID;
+				wagons += (wagons.empty() ? "" : ", ") + wagonName + " (" + to_string(length) + " cm, " + trainTypeText + ")";
+				++result.wagonsCreated;
 				continue;
 			}
 			if (usedNames.count(name) && !description.empty() && description != name)
@@ -394,6 +439,7 @@ namespace Import
 			config.SetReducedSpeed(DefaultReducedSpeed);
 			config.SetCreepingSpeed(DefaultCreepingSpeed);
 			config.SetFunctionStates(ParseFunctions(table.Get(row, "Sonderfunktionen"), true));
+			config.SetLength(length);
 			// propulsion from the vehicle type (first column of the vehicle matrix), else from the description
 			Propulsion propulsion = PropulsionUnknown;
 			string typeText;
@@ -444,9 +490,14 @@ namespace Import
 		{
 			result.checks.push_back("Locos with unknown propulsion: " + unknownPropulsion);
 		}
+		if (result.locosCreated > locosBefore || !wagons.empty())
+		{
+			result.checks.push_back("Locos and wagons: the length is the length of the Win-Digipet vehicle in cm, the length of a train is the sum of its vehicles");
+		}
 		if (!wagons.empty())
 		{
-			result.messages.push_back("Wagons without decoder (no digital address) skipped: " + wagons);
+			result.checks.push_back("Vehicles without decoder (no digital address) imported as wagons, the train type is taken from the"
+				" vehicle matrix (from the description if unknown): " + wagons);
 		}
 	}
 
@@ -456,7 +507,8 @@ namespace Import
 	{
 		string report = "Win-Digipet import report\n\nCreated: "
 			+ to_string(result.locosCreated) + " locos, "
-			+ to_string(result.multipleUnitsCreated) + " multiple units, "
+			+ to_string(result.multipleUnitsCreated) + " multiple units and trains, "
+			+ to_string(result.wagonsCreated) + " wagons, "
 			+ to_string(result.switchesCreated) + " switches, "
 			+ to_string(result.signalsCreated) + " signals, "
 			+ to_string(result.accessoriesCreated) + " accessories, "
@@ -525,6 +577,56 @@ namespace Import
 		}
 		const Propulsion propulsion = LocoPropulsion(trimmed);
 		return propulsion == PropulsionUnknown ? PropulsionOther : propulsion;
+	}
+
+	TrainType WinDigipetImport::MatrixTrainType(const string& text)
+	{
+		string trimmed = Trim(text);
+		std::transform(trimmed.begin(), trimmed.end(), trimmed.begin(), [](unsigned char c) { return std::tolower(c); });
+		if (trimmed.empty() || trimmed == "??")
+		{
+			return TrainTypeUnknown;
+		}
+		if (trimmed.find("güter") != string::npos || trimmed.find("gueter") != string::npos)
+		{
+			return TrainTypeCargoLocal;
+		}
+		if (trimmed.find("bau") != string::npos)
+		{
+			return TrainTypeConstruction;
+		}
+		if (trimmed.find("ice") != string::npos || trimmed.compare(0, 2, "ic") == 0)
+		{
+			return TrainTypeNationalLongDistance;
+		}
+		if (trimmed.find("interregio") != string::npos || trimmed.compare(0, 2, "ir") == 0)
+		{
+			return TrainTypeLongDistanceFastLocal;
+		}
+		if (trimmed.find("s-bahn") != string::npos)
+		{
+			return TrainTypeSuburban;
+		}
+		// Regionalbahn, RB Wendezug, Zubringer and user defined texts
+		return TrainTypeLocal;
+	}
+
+	Length WinDigipetImport::VehicleLength(const string& r2)
+	{
+		const vector<string> fields = Split(r2, '#');
+		if (fields.size() < 14)
+		{
+			return 0;
+		}
+		string text = Trim(fields[13]);
+		std::replace(text.begin(), text.end(), ',', '.');
+		char* end = nullptr;
+		const double length = std::strtod(text.c_str(), &end);
+		if (end == text.c_str() || length <= 0 || length > 100000)
+		{
+			return 0;
+		}
+		return static_cast<Length>(length + 0.5);
 	}
 
 	vector<unsigned int> WinDigipetImport::ParseLokTyp(const string& lokTyp)
@@ -764,6 +866,7 @@ namespace Import
 			return;
 		}
 		CalculateConnections(entries);
+		FillTrackGaps(entries);
 
 		if (options.accessories)
 		{
@@ -819,8 +922,32 @@ namespace Import
 				vector<ItemReference> items;
 				switch (entry.type)
 				{
-					case 'W': // turnout
 					case 'G': // turnout (other symbol set)
+					{
+						// drawn as turnout, but without a track at the diverging side: a switching item on a straight track
+						// (e.g. the power relay of a turntable connection), imported as accessory next to the track
+						unsigned int entrySide;
+						unsigned int branchSide;
+						SwitchSides(entry, entrySide, branchSide);
+						const CellPosition branch(entry.x + (branchSide == SideEast ? 1 : (branchSide == SideWest ? -1 : 0)),
+							entry.y + (branchSide == SideSouth ? 1 : (branchSide == SideNorth ? -1 : 0)));
+						if ((NeighbourSides(branch) & Opposite(branchSide)) == 0)
+						{
+							const unsigned int line = entrySide | Opposite(entrySide);
+							AddTrackFillCell(entry, line);
+							const CellPosition position = FreeNeighbour(entry, line);
+							items.push_back({ ObjectTypeAccessory, CreateAccessory(entry, name, position, options, result), entry.type, 0, false });
+							result.checks.push_back("Turnout " + name + " has no track at its diverging side and was imported as accessory at "
+								+ to_string(position.first) + "/" + to_string(position.second) + ", the track runs straight through "
+								+ to_string(entry.x) + "/" + to_string(entry.y));
+							break;
+						}
+						CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result);
+						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
+						break;
+					}
+
+					case 'W': // turnout
 						CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result);
 						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
 						break;
@@ -1002,6 +1129,7 @@ namespace Import
 		grid.clear();
 		connections.clear();
 		trackFillCells.clear();
+		turntableCells.clear();
 		movedCells.clear();
 		cellItems.clear();
 		plannedTracks.clear();
@@ -1035,15 +1163,107 @@ namespace Import
 			const CellPosition second(entry.x + (horizontal ? 1 : 0), entry.y + (horizontal ? 0 : 1));
 			const unsigned int firstSide = horizontal ? SideEast : SideSouth;
 			const unsigned int secondSide = horizontal ? SideWest : SideNorth;
-			auto firstConnections = connections.find(first);
-			auto secondConnections = connections.find(second);
-			if (firstConnections != connections.end() && (firstConnections->second & firstSide)
-				&& secondConnections != connections.end() && (secondConnections->second & secondSide))
+			if ((NeighbourSides(first) & firstSide) && (NeighbourSides(second) & secondSide))
 			{
 				return line;
 			}
 		}
 		return SideNone;
+	}
+
+	unsigned int WinDigipetImport::NeighbourSides(const CellPosition& position) const
+	{
+		auto connection = connections.find(position);
+		if (connection != connections.end())
+		{
+			return connection->second;
+		}
+		if (turntableCells.count(position))
+		{
+			return SideNorth | SideEast | SideSouth | SideWest;
+		}
+		auto cell = grid.find(position);
+		if (cell == grid.end() || !cell->second)
+		{
+			return SideNone;
+		}
+		const PlanEntry& entry = *cell->second;
+		if (entry.type != 'W' && entry.type != 'G' && entry.type != 'D')
+		{
+			return SideNone;
+		}
+		unsigned int entrySide;
+		unsigned int branchSide;
+		SwitchSides(entry, entrySide, branchSide);
+		return entrySide | Opposite(entrySide) | branchSide;
+	}
+
+	void WinDigipetImport::FillTrackGaps(vector<PlanEntry>& entries)
+	{
+		// cells of a gap: empty or a symbol without address that is no track
+		auto isGapCell = [this](const CellPosition& position)
+		{
+			if (NeighbourSides(position) != SideNone)
+			{
+				return false;
+			}
+			auto cell = grid.find(position);
+			return cell == grid.end() || !cell->second || (cell->second->address1 <= 0 && !IsTrackCell(*cell->second));
+		};
+		vector<std::pair<CellPosition,unsigned int>> gapCells;
+		for (auto& connection : connections)
+		{
+			const CellPosition& start = connection.first;
+			for (unsigned int direction : { static_cast<unsigned int>(SideEast), static_cast<unsigned int>(SideSouth) })
+			{
+				if ((connection.second & direction) == 0)
+				{
+					continue;
+				}
+				const int dx = (direction == SideEast) ? 1 : 0;
+				const int dy = (direction == SideSouth) ? 1 : 0;
+				vector<CellPosition> gap;
+				for (int step = 1; step <= MaxGapCells + 1; ++step)
+				{
+					const CellPosition position(start.first + step * dx, start.second + step * dy);
+					if (isGapCell(position))
+					{
+						gap.push_back(position);
+						continue;
+					}
+					if (!gap.empty() && gap.size() <= static_cast<size_t>(MaxGapCells) && (NeighbourSides(position) & Opposite(direction)))
+					{
+						for (auto& cell : gap)
+						{
+							gapCells.push_back({ cell, direction | Opposite(direction) });
+						}
+					}
+					break;
+				}
+			}
+		}
+		if (gapCells.empty())
+		{
+			return;
+		}
+		for (auto& gapCell : gapCells)
+		{
+			if (grid.count(gapCell.first))
+			{
+				continue;
+			}
+			PlanEntry entry = { ' ', 0, 0, 0, gapCell.first.first, gapCell.first.second, 0, 0, 0, "", 0 };
+			entries.push_back(entry);
+		}
+		CalculateConnections(entries);
+		for (auto& gapCell : gapCells)
+		{
+			auto cell = grid.find(gapCell.first);
+			if (cell != grid.end() && cell->second)
+			{
+				AddTrackFillCell(*cell->second, gapCell.second);
+			}
+		}
 	}
 
 	WinDigipetImport::CellPosition WinDigipetImport::FreeNeighbour(const PlanEntry& entry, const unsigned int line)
@@ -1066,7 +1286,14 @@ namespace Import
 		candidates.push_back(CellPosition(entry.x - 1, entry.y + 1));
 		for (auto& candidate : candidates)
 		{
-			if (candidate.first < 0 || candidate.second < 0 || grid.count(candidate) || movedCells.count(candidate))
+			if (candidate.first < 0 || candidate.second < 0 || movedCells.count(candidate)
+				|| connections.count(candidate) || trackFillCells.count(candidate))
+			{
+				continue;
+			}
+			// decoration without address (e.g. a platform or a label) is not imported and does not block the cell
+			auto cell = grid.find(candidate);
+			if (cell != grid.end() && cell->second && (cell->second->address1 > 0 || IsTrackCell(*cell->second)))
 			{
 				continue;
 			}
@@ -1246,6 +1473,19 @@ namespace Import
 			for (auto& cell : calculated)
 			{
 				connections[cell.first] = cell.second;
+			}
+		}
+		// symbols without address drawn into a track (e.g. a track label like "05", symbol group 15) continue the track
+		for (auto& entry : entries)
+		{
+			if (entry.address1 > 0 || IsTrackCell(entry) || connections.count(CellPosition(entry.x, entry.y)))
+			{
+				continue;
+			}
+			const unsigned int line = LineThrough(entry);
+			if (line != SideNone)
+			{
+				AddTrackFillCell(entry, line);
 			}
 		}
 	}
@@ -2262,7 +2502,7 @@ namespace Import
 									orientation == trackOrientations.end() ? OrientationRight : orientation->second));
 							}
 						}
-						continue;
+						// accessories and signals drawn on the track were moved next to it, they are still part of the route
 					}
 					auto items = cellItems.find(position);
 					if (items == cellItems.end())
@@ -2484,7 +2724,8 @@ namespace Import
 		}
 		const string text = JetDatabase::Cp1252ToUtf8(reinterpret_cast<const uint8_t*>(data.data()), data.size());
 		const map<string,DataModel::LocoConfig> existing = manager.MultipleUnitConfigByName();
-		// one traction per line: lead loco ID#?#?#name#settings#loco ID/orientation|...#?
+		string trains;
+		// one traction per line: lead loco ID#?#?#name#settings#vehicle ID/orientation|...#?
 		for (auto& line : Split(text, '\n'))
 		{
 			const vector<string> fields = Split(Trim(line), '#');
@@ -2498,7 +2739,8 @@ namespace Import
 				continue;
 			}
 			vector<LocoID> locos;
-			unsigned int wagons = 0;
+			vector<WagonID> wagonIds;
+			unsigned int unknownVehicles = 0;
 			string leadName;
 			for (auto& member : Split(fields[5], '|'))
 			{
@@ -2507,17 +2749,26 @@ namespace Import
 				{
 					continue;
 				}
-				auto locoName = locoNamesById.find(ToInt(parts[0]));
+				const int vehicleId = ToInt(parts[0]);
+				auto wagon = wagonIdsById.find(vehicleId);
+				if (wagon != wagonIdsById.end())
+				{
+					if (std::find(wagonIds.begin(), wagonIds.end(), wagon->second) == wagonIds.end())
+					{
+						wagonIds.push_back(wagon->second);
+					}
+					continue;
+				}
+				auto locoName = locoNamesById.find(vehicleId);
 				if (locoName == locoNamesById.end())
 				{
-					// wagons have no digital address and are not imported
-					++wagons;
+					++unknownVehicles;
 					continue;
 				}
 				const DataModel::LocoConfig loco = manager.GetLocoByName(locoName->second);
 				if (loco.GetType() != LocoTypeLoco)
 				{
-					++wagons;
+					++unknownVehicles;
 					continue;
 				}
 				if (locos.empty())
@@ -2526,19 +2777,31 @@ namespace Import
 				}
 				locos.push_back(loco.GetLocoID());
 			}
-			if (locos.size() < 2)
+			// a multiple unit needs two locos, a train one loco and wagons
+			if (locos.empty() || (locos.size() < 2 && wagonIds.empty()))
 			{
 				result.messages.push_back("Traction " + name + " skipped: " + to_string(locos.size()) + " loco and "
-					+ to_string(wagons) + " wagons, RailControl knows multiple units of locos only");
+					+ to_string(wagonIds.size()) + " wagons, a train needs a loco and wagons, a multiple unit two locos");
 				++result.skipped;
 				continue;
 			}
-			if (existing.count(name))
+			// a traction is often named like its loco, RailControl needs unique names for locos and multiple units
+			string unitName = name;
+			if (manager.GetLocoByName(unitName).GetType() != LocoTypeNone)
+			{
+				unitName += " (Zug)";
+			}
+			if (existing.count(unitName))
 			{
 				++result.skipped;
 				continue;
 			}
 			const DataModel::LocoConfig lead = manager.GetLocoByName(leadName);
+			Length locoLength = 0;
+			for (auto locoId : locos)
+			{
+				locoLength += manager.GetLoco(locoId).GetLength();
+			}
 			vector<DataModel::Relation*> slaves;
 			for (auto locoId : locos)
 			{
@@ -2547,22 +2810,51 @@ namespace Import
 					DataModel::ObjectIdentifier(ObjectTypeLoco, locoId),
 					DataModel::Relation::RelationTypeMultipleUnitLoco));
 			}
+			vector<DataModel::Relation*> wagonRelations;
+			Priority priority = 1;
+			for (auto wagonId : wagonIds)
+			{
+				wagonRelations.push_back(new DataModel::Relation(&manager,
+					DataModel::ObjectIdentifier(ObjectTypeMultipleUnit, MultipleUnitNone),
+					DataModel::ObjectIdentifier(ObjectTypeWagon, wagonId),
+					DataModel::Relation::RelationTypeMultipleUnitWagon,
+					priority++));
+			}
 			string saveResult;
-			if (!manager.MultipleUnitSave(MultipleUnitNone, name, ControlNone, "", AddressDefault, AddressNone, 0, true,
+			if (!manager.MultipleUnitSave(MultipleUnitNone, unitName, ControlNone, "", AddressDefault, AddressNone, locoLength, true,
 				MaxSpeed, DefaultTravelSpeed, DefaultReducedSpeed, DefaultCreepingSpeed, lead.GetTrainType(),
-				lead.GetFunctionStates(), slaves, saveResult))
+				lead.GetFunctionStates(), slaves, wagonRelations, saveResult))
 			{
 				for (auto slave : slaves)
 				{
 					delete slave;
+				}
+				for (auto wagonRelation : wagonRelations)
+				{
+					delete wagonRelation;
 				}
 				result.messages.push_back("Traction " + name + ": " + saveResult);
 				++result.skipped;
 				continue;
 			}
 			++result.multipleUnitsCreated;
-			result.checks.push_back("Multiple unit " + name + ": the direction of the single locos and the wagons ("
-				+ to_string(wagons) + ") are not imported, the functions are those of the first loco");
+			if (!wagonIds.empty())
+			{
+				const map<string,DataModel::LocoConfig> savedUnits = manager.MultipleUnitConfigByName();
+				auto saved = savedUnits.find(unitName);
+				trains += (trains.empty() ? "" : ", ") + unitName + " (" + to_string(locos.size()) + " loco, " + to_string(wagonIds.size())
+					+ " wagons" + (saved == savedUnits.end() ? string() : ", " + to_string(saved->second.GetLength()) + " cm") + ")";
+			}
+			string check = (wagonIds.empty() ? "Multiple unit " : "Train ") + unitName + ": the direction of the single vehicles is not imported, the functions are those of the first loco";
+			if (unknownVehicles > 0)
+			{
+				check += ", " + to_string(unknownVehicles) + " vehicles not found";
+			}
+			result.checks.push_back(check);
+		}
+		if (!trains.empty())
+		{
+			result.checks.push_back("Tractions with wagons imported as trains (multiple unit with wagons), length and train type are calculated from the vehicles: " + trains);
 		}
 	}
 
@@ -3290,9 +3582,30 @@ namespace Import
 				result.messages.push_back("Turntable " + name + " skipped: already exists");
 				++result.skipped;
 			}
+			turntableCells.insert(CellPosition(list.front()->x, list.front()->y));
 			for (auto& position : positions)
 			{
 				cellItems[CellPosition(position.first->x, position.first->y)] = { { ObjectTypeTurntable, name, 'X', position.second, false } };
+			}
+			// further connections drawn apart from the turntable (e.g. at the edge of the turntable pit) become track pieces
+			for (auto& position : positions)
+			{
+				const PlanEntry& entry = *position.first;
+				if (entry.x == list.front()->x && entry.y == list.front()->y)
+				{
+					continue;
+				}
+				unsigned int line = LineThrough(entry);
+				if (line == SideNone)
+				{
+					const bool horizontal = (NeighbourSides(CellPosition(entry.x + 1, entry.y)) & SideWest) || (NeighbourSides(CellPosition(entry.x - 1, entry.y)) & SideEast);
+					const bool vertical = (NeighbourSides(CellPosition(entry.x, entry.y + 1)) & SideNorth) || (NeighbourSides(CellPosition(entry.x, entry.y - 1)) & SideSouth);
+					line = horizontal ? (SideEast | SideWest) : (vertical ? (SideNorth | SideSouth) : SideNone);
+				}
+				if (line != SideNone)
+				{
+					AddTrackFillCell(entry, line);
+				}
 			}
 			result.checks.push_back("Turntable " + name + ": address " + to_string(firstAddress) + " is used for position 1, the positions are derived from the addresses of the connections ("
 				+ positionText + "), check them with the turntable decoder");

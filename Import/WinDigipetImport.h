@@ -58,6 +58,7 @@ namespace Import
 			{
 				unsigned int locosCreated = 0;
 				unsigned int multipleUnitsCreated = 0;
+				unsigned int wagonsCreated = 0;
 				unsigned int switchesCreated = 0;
 				unsigned int signalsCreated = 0;
 				unsigned int accessoriesCreated = 0;
@@ -109,6 +110,10 @@ namespace Import
 			// the 4 groups of 4 decimal digits of LokTyp ("0004003200010008"), each a bitmask (entry n is 2^(n-1))
 			static std::vector<unsigned int> ParseLokTyp(const std::string& lokTyp);
 			static std::string PropulsionText(const Propulsion propulsion);
+			// train type of a train type text of the vehicle matrix (second column), TrainTypeUnknown for unused entries
+			static TrainType MatrixTrainType(const std::string& text);
+			// length of a vehicle in cm (field 14 of R2, "12.2"), 0 if unknown
+			static Length VehicleLength(const std::string& r2);
 
 		private:
 			struct PlanEntry
@@ -246,6 +251,12 @@ namespace Import
 
 			// connections of a straight line through a non track cell (both opposite neighbours connect to it), SideNone otherwise
 			unsigned int LineThrough(const PlanEntry& entry) const;
+			// sides a cell connects to: the connections of a track, the entry, straight and diverging side of a turnout
+			unsigned int NeighbourSides(const CellPosition& position) const;
+			// a track may be interrupted by empty cells or symbols without address (e.g. covered by a long label):
+			// adds track entries for gaps of up to MaxGapCells cells between two track ends pointing at each other
+			void FillTrackGaps(std::vector<PlanEntry>& entries);
+			static constexpr int MaxGapCells = 4;
 			// free cell next to the given cell for an item that is moved away from a track
 			CellPosition FreeNeighbour(const PlanEntry& entry, const unsigned int line);
 
@@ -274,6 +285,7 @@ namespace Import
 			Protocol accessoryProtocol = ProtocolNone;
 			std::map<CellPosition,const PlanEntry*> grid;
 			std::map<CellPosition,unsigned int> connections;
+			std::set<CellPosition> turntableCells; // cells of the turntables in the layout, connected to all sides
 			std::set<CellPosition> trackFillCells; // cells of signals and accessories that are drawn as track
 			std::set<CellPosition> movedCells; // cells used by moved accessories
 			std::map<CellPosition,std::vector<ItemReference>> cellItems;
@@ -307,5 +319,6 @@ namespace Import
 			std::map<int,std::vector<ProfileEvent>> routeProfiles; // Win-Digipet route ID -> events of the basic profile
 			std::map<int,std::string> locoNamesById; // Win-Digipet loco ID -> RailControl loco name
 			std::map<int,std::string> locoNamesByAddress; // digital address -> RailControl loco name
+			std::map<int,WagonID> wagonIdsById; // Win-Digipet vehicle ID of a wagon (no decoder) -> RailControl wagon
 	};
 }
