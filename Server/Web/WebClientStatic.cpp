@@ -404,15 +404,13 @@ namespace Server { namespace Web
 		{
 			const string indexAsString = to_string(index);
 			const ObjectID id = Utils::Utils::GetIntegerMapEntry(arguments, prefix + "_id_" + indexAsString, ObjectNone);
-			if (id == ObjectNone)
+			// the order is kept: the first loco of a multiple unit is the lead loco
+			if (id == ObjectNone || std::find(ids.begin(), ids.end(), id) != ids.end())
 			{
 				continue;
 			}
 			ids.push_back(id);
 		}
-
-		std::sort(ids.begin(), ids.end());
-		ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
 		return ids;
 	}
 
@@ -703,12 +701,14 @@ namespace Server { namespace Web
 		const vector<LocoID>& slaveIDs)
 	{
 		vector<DataModel::Relation*> slaves;
+		Priority priority = 1;
 		for (auto const & slaveID : slaveIDs)
 		{
 			slaves.push_back(new Relation(&manager,
 				ObjectIdentifier(ObjectTypeMultipleUnit, multipleUnitID),
 				ObjectIdentifier(ObjectTypeLoco, slaveID),
-				Relation::RelationTypeMultipleUnitLoco));
+				Relation::RelationTypeMultipleUnitLoco,
+				priority++));
 		}
 		return slaves;
 	}
