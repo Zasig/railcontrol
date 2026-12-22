@@ -31,6 +31,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/LayoutItem.h"
 #include "DataModel/LocoFunctions.h"
 #include "DataModel/Relation.h"
+#include "DataModel/Route.h"
 #include "DataModel/Timetable.h"
 #include "DataModel/Track.h"
 
@@ -188,6 +189,7 @@ namespace Import
 				int reducedContact;
 				std::vector<RouteCell> cells;
 				Propulsion propulsion = PropulsionAll; // from the vehicle type column of the vehicle matrix (NurLokTyp)
+				TrainType trainType = TrainTypeAll; // from the train type column of the vehicle matrix
 				std::string matrixNote; // imported vehicle matrix restriction for the report, empty if none
 			};
 
@@ -226,7 +228,7 @@ namespace Import
 
 			// reads MatrixTexte.DAT, the default texts of Win-Digipet if it is missing
 			void LoadMatrixTexts(const ZipArchive& zip, Result& result);
-			// vehicle matrix of a route (field NurLokTyp, "NO" or 6 raw bytes): sets the propulsion of the route,
+			// vehicle matrix of a route (field NurLokTyp, "NO" or 6 raw bytes): sets propulsion and train type of the route,
 			// reports restrictions that can not be imported
 			void ParseRouteMatrix(const std::string& nurLokTyp, RouteData& route, Result& result) const;
 			// Union of the RailControl types of the allowed entries of a matrix column with vehicle types or train types.
@@ -235,6 +237,25 @@ namespace Import
 			bool MatrixRestriction(const unsigned int column, unsigned int& mask, unsigned int& allowed, unsigned int& indistinguishable) const;
 			// names of the set entries of a matrix column
 			std::string MatrixEntryNames(const unsigned int column, const unsigned int mask) const;
+
+			// settings of a block (Zugnummernfeld)
+			struct Block
+			{
+				std::string name; // empty if it has only the contact number as name
+				Length length = 0; // length of the contact in cm, 0 if unknown
+				std::vector<std::pair<int,Length>> contacts; // contacts of an intelligent Zugnummernfeld with own length (0: length of the contact)
+				std::string matrix; // allowed vehicles, empty for no restriction
+				int maxSpeed = 0; // km/h, 0 for no limit
+				std::string distances; // values that are not imported, empty if none is set
+			};
+
+			// reads ZNFELDER.DAT, the settings of the blocks
+			void LoadBlocks(const ZipArchive& zip, Result& result);
+			// Length of all contacts of the block in cm, 0 if one of them is unknown or the block has no list of contacts
+			Length BlockLength(const Block& block) const;
+			// contact and name of a block for the report
+			std::string BlockText(const int contact) const;
+			static DataModel::Route::Speed SpeedLevel(const int kmh);
 
 			void ImportLocos(const ZipArchive& zip, const Options& options, Result& result);
 			// Win-Digipet Traktionen with at least two locos as multiple units, needs the imported locos
@@ -349,6 +370,7 @@ namespace Import
 			std::map<CellPosition,size_t> trackCells; // cell -> index in plannedTracks
 			std::vector<RouteData> routes;
 			std::vector<std::string> matrixTexts; // MatrixColumns * MatrixEntries texts of the vehicle matrix
+			std::map<int,Block> blocks; // contact -> block settings
 			std::map<int,std::string> feedbackTracks; // contact drawn on several tracks -> the track linked to its feedback
 			// Win-Digipet route ID -> names and destination contacts of the RailControl routes (a split route has two)
 			std::map<int,std::vector<std::pair<std::string,int>>> importedRoutes;

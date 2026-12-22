@@ -312,6 +312,10 @@ namespace Import
 		}
 		accessoryProtocol = ChooseAccessoryProtocol(options.controlId);
 		LoadMatrixTexts(zip, result);
+		if (options.tracks || options.routes)
+		{
+			LoadBlocks(zip, result);
+		}
 		if (options.locos)
 		{
 			ImportLocos(zip, options, result);
@@ -326,6 +330,7 @@ namespace Import
 		{
 			ImportProfiles(result);
 		}
+		blocks.clear();
 		wdpProfiles.clear();
 		routeStartContacts.clear();
 		tractionNames.clear();
@@ -709,6 +714,101 @@ namespace Import
 		}
 	}
 
+	void WinDigipetImport::LoadBlocks(const ZipArchive& zip, Result& result)
+	{
+		// Field numbers of a block, not documented by Win-Digipet, derived from project data:
+		// the recorded trains of a block fit into the sum of the lengths of its contacts
+		enum BlockField : unsigned char
+		{
+			BlockContact = 1,
+			BlockName = 2,
+			BlockMatrix = 6,
+			BlockContacts = 14, // "96#0.0;2#0.0;1#0.0" in driving order
+			BlockDistance1 = 17,
+			BlockLengthCm = 18,
+			BlockDistance2 = 19,
+			BlockDistance3 = 21,
+			BlockDistance4 = 24,
+			BlockMaxSpeed = 42,
+			BlockMinFields
+		};
+		blocks.clear();
+		string data;
+		string error;
+		if (!zip.Find("ZNFELDER.DAT") || !zip.Extract("ZNFELDER.DAT", data, error))
+		{
+			result.checks.push_back("ZNFELDER.DAT not found, the blocks have no names and the routes no maximum train length");
+			return;
+		}
+		const string text = JetDatabase::Cp1252ToUtf8(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+		for (auto& line : Split(text, '\n'))
+		{
+			const vector<string> fields = Split(line, '|');
+			if (fields.size() < BlockMinFields || fields[0].empty() || fields[0][0] != '@')
+			{
+				continue;
+			}
+			const int contact = ToInt(fields[BlockContact]);
+			if (contact <= 0)
+			{
+				continue;
+			}
+			Block block;
+			block.name = Trim(fields[BlockName]);
+			if (block.name.find_first_not_of("0123456789") == string::npos)
+			{
+				block.name.clear();
+			}
+			block.length = static_cast<Length>(std::max(0, ToInt(fields[BlockLengthCm])));
+			if (!fields[BlockContacts].empty())
+			{
+				for (auto& part : Split(fields[BlockContacts], ';'))
+				{
+					const vector<string> values = Split(part, '#');
+					block.contacts.push_back(std::make_pair(ToInt(values[0]),
+						static_cast<Length>(values.size() > 1 ? std::max(0, ToInt(values[1])) : 0)));
+				}
+			}
+			if (fields[BlockMatrix] != "NO")
+			{
+				block.matrix = Trim(fields[BlockMatrix]);
+			}
+			block.maxSpeed = ToInt(fields[BlockMaxSpeed]);
+			if (ToInt(fields[BlockDistance1]) || ToInt(fields[BlockDistance2]) || ToInt(fields[BlockDistance3]) || ToInt(fields[BlockDistance4]))
+			{
+				block.distances = fields[BlockDistance1] + "/" + fields[BlockDistance2] + "/" + fields[BlockDistance3] + "/" + fields[BlockDistance4];
+			}
+			blocks[contact] = block;
+		}
+	}
+
+	Length WinDigipetImport::BlockLength(const Block& block) const
+	{
+		unsigned int length = 0;
+		for (auto& contact : block.contacts)
+		{
+			auto contactBlock = blocks.find(contact.first);
+			const Length contactLength = contact.second ? contact.second : (contactBlock == blocks.end() ? 0 : contactBlock->second.length);
+			if (contactLength == 0)
+			{
+				return 0;
+			}
+			length += contactLength;
+		}
+		return static_cast<Length>(length);
+	}
+
+	string WinDigipetImport::BlockText(const int contact) const
+	{
+		auto block = blocks.find(contact);
+		return "RM " + to_string(contact) + (block == blocks.end() || block->second.name.empty() ? "" : " " + block->second.name);
+	}
+
+	DataModel::Route::Speed WinDigipetImport::SpeedLevel(const int kmh)
+	{
+		return kmh >= 60 ? DataModel::Route::SpeedTravel : (kmh >= 25 ? DataModel::Route::SpeedReduced : DataModel::Route::SpeedCreeping);
+	}
+
 	bool WinDigipetImport::MatrixRestriction(const unsigned int column, unsigned int& mask, unsigned int& allowed, unsigned int& indistinguishable) const
 	{
 		auto entryType = [this, column](const unsigned int entry)
@@ -764,6 +864,7 @@ namespace Import
 	void WinDigipetImport::ParseRouteMatrix(const string& nurLokTyp, RouteData& route, Result& result) const
 	{
 		route.propulsion = PropulsionAll;
+		route.trainType = TrainTypeAll;
 		route.matrixNote.clear();
 		if (nurLokTyp.empty() || nurLokTyp == "NO")
 		{
@@ -787,7 +888,7 @@ namespace Import
 		auto byteAt = [&bytes](const size_t index) { return static_cast<unsigned int>(static_cast<unsigned char>(bytes[index])); };
 		const unsigned int allEntries = (1u << MatrixEntries) - 1;
 		unsigned int typeMask = (byteAt(0) | (byteAt(1) << 8)) & allEntries;
-		const unsigned int trainMask = (byteAt(2) | (byteAt(3) << 8)) & allEntries;
+		unsigned int trainMask = (byteAt(2) | (byteAt(3) << 8)) & allEntries;
 
 		// vehicle type -> propulsion of the route
 		unsigned int allowed = 0;
@@ -815,14 +916,20 @@ namespace Import
 				route.matrixNote += "; no vehicle type allowed, only locos with unknown propulsion can use it";
 			}
 		}
-		if (trainMask != allEntries || byteAt(4) != 0x7F || byteAt(5) != 0x7F)
+		// train type of the route
+		if (MatrixRestriction(1, trainMask, allowed, indistinguishable))
 		{
-			string note = "Route " + route.name + ": vehicle matrix restriction by train type, length or epoch not imported (NurLokTyp " + hex;
-			if (trainMask != allEntries)
+			route.trainType = static_cast<TrainType>(allowed);
+			route.matrixNote += (route.matrixNote.empty() ? "Route " + route.name + " (NurLokTyp " + hex + "): " : string("; "))
+				+ "only train types " + MatrixEntryNames(1, trainMask);
+			if (indistinguishable)
 			{
-				note += ", train types probably " + MatrixEntryNames(1, trainMask);
+				route.matrixNote += "; RailControl can not distinguish the forbidden " + MatrixEntryNames(1, indistinguishable) + " from allowed types";
 			}
-			result.messages.push_back(note + ")");
+		}
+		if (byteAt(4) != 0x7F || byteAt(5) != 0x7F)
+		{
+			result.messages.push_back("Route " + route.name + ": vehicle matrix restriction by length or epoch not imported (NurLokTyp " + hex + ")");
 		}
 	}
 
@@ -1653,8 +1760,17 @@ namespace Import
 			track.contact = entry.contact;
 			if (entry.contact > 0)
 			{
-				track.name = "Block RM " + to_string(entry.contact) + " (" + to_string(entry.x) + "/" + to_string(entry.y) + ")";
-				track.displayName = "RM " + to_string(entry.contact);
+				auto block = blocks.find(entry.contact);
+				const string blockName = block == blocks.end() ? "" : block->second.name;
+				track.name = "Block RM " + to_string(entry.contact) + (blockName.empty() ? "" : " " + blockName)
+					+ " (" + to_string(entry.x) + "/" + to_string(entry.y) + ")";
+				// a longer name would be cut off in the layout
+				static const size_t charactersPerCell = 5;
+				track.displayName = (track.length > 1 ? "RM " : "") + to_string(entry.contact);
+				if (!blockName.empty() && blockName.size() <= charactersPerCell * track.length)
+				{
+					track.displayName = blockName;
+				}
 			}
 			else
 			{
@@ -2444,6 +2560,7 @@ namespace Import
 		importedRoutes.clear();
 		routeStartContacts.clear();
 		bool matrixReported = false;
+		std::map<int,string> blockLimits; // destination contact -> imported restrictions for the report
 		for (auto& route : SplitReversingRoutes(result))
 		{
 			importedRoutes[route.id].push_back(std::make_pair(route.name, route.destinationContact));
@@ -2670,8 +2787,7 @@ namespace Import
 							// stopping within the route is imported as driving profile
 							continue;
 						}
-						const int level = eventSpeed >= 60 ? DataModel::Route::SpeedTravel
-							: (eventSpeed >= 25 ? DataModel::Route::SpeedReduced : DataModel::Route::SpeedCreeping);
+						const int level = SpeedLevel(eventSpeed);
 						if (event.contact == route.startContact && !reducedSet && !creepSet)
 						{
 							speed = static_cast<DataModel::Route::Speed>(level);
@@ -2695,9 +2811,49 @@ namespace Import
 				}
 			}
 
+			// restrictions of the destination block
+			TrainType trainType = route.trainType;
+			Length maxTrainLength = 0;
+			auto block = blocks.find(route.destinationContact);
+			if (block != blocks.end())
+			{
+				string limits;
+				maxTrainLength = BlockLength(block->second);
+				if (maxTrainLength)
+				{
+					limits = "trains up to " + to_string(maxTrainLength) + " cm";
+				}
+				if (!block->second.matrix.empty())
+				{
+					DataModel::Timetable::Entry allowed;
+					string notImported;
+					const string matrixText = TimetableMatrix(block->second.matrix, allowed, notImported);
+					route.propulsion = static_cast<Propulsion>(route.propulsion & allowed.propulsions);
+					trainType = static_cast<TrainType>(trainType & allowed.trainTypes);
+					if (!matrixText.empty())
+					{
+						limits += (limits.empty() ? "" : ", ") + matrixText;
+					}
+					if (!notImported.empty())
+					{
+						limits += (limits.empty() ? "" : ", ") + string("vehicle matrix not imported: ") + notImported;
+					}
+				}
+				if (block->second.maxSpeed > 0)
+				{
+					const DataModel::Route::Speed maxSpeed = SpeedLevel(block->second.maxSpeed);
+					speed = std::min(speed, maxSpeed);
+					limits += (limits.empty() ? "" : ", ") + string("up to ") + to_string(block->second.maxSpeed) + " km/h";
+				}
+				if (!limits.empty())
+				{
+					blockLimits[route.destinationContact] = BlockText(route.destinationContact) + ": " + limits;
+				}
+			}
+
 			string saveResult;
 			if (!manager.RouteSave(RouteNone, route.name, DataModel::Route::DefaultDelay, DataModel::Route::PushpullTypeBoth,
-				route.propulsion, TrainTypeAll, 0, 0, relationsAtLock, noRelations, noRelations,
+				route.propulsion, trainType, 0, maxTrainLength, relationsAtLock, noRelations, noRelations,
 				DataModel::LayoutItem::VisibleNo, 0, 0, LayerUndeletable,
 				(automode && feedbackStop != FeedbackNone) ? AutomodeYes : AutomodeNo,
 				fromTrack, fromOrientation, toTrack, toOrientation, speed,
@@ -2717,7 +2873,7 @@ namespace Import
 				if (!matrixReported)
 				{
 					result.checks.push_back("Routes with vehicle type restriction (Win-Digipet vehicle matrix, NurLokTyp): the byte layout is"
-						" not documented and only assumed, check each route below. RailControl only checks the propulsion,"
+						" not documented and only assumed, check each route below. RailControl checks the propulsion and the train type,"
 						" locos with unknown propulsion use every route.");
 					matrixReported = true;
 				}
@@ -2740,6 +2896,29 @@ namespace Import
 			{
 				result.messages.push_back("Route " + route.name + ": not all switches and signals found");
 			}
+		}
+		if (!blockLimits.empty())
+		{
+			string text;
+			for (auto& limit : blockLimits)
+			{
+				text += (text.empty() ? "" : "; ") + limit.second;
+			}
+			result.checks.push_back("Restrictions of blocks, set in the routes that end there (the meaning of the block settings is derived"
+				" from the project data, the length is the sum of all contacts of the block): " + text);
+		}
+		string distances;
+		for (auto& block : blocks)
+		{
+			if (!block.second.distances.empty())
+			{
+				distances += (distances.empty() ? "" : "; ") + BlockText(block.first) + ": " + block.second.distances;
+			}
+		}
+		if (!distances.empty())
+		{
+			result.messages.push_back("Block settings that are probably the distances of signal and platform in cm are not imported,"
+				" set the delay of the stop in the routes if necessary: " + distances);
 		}
 	}
 
