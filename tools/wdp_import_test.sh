@@ -13,15 +13,18 @@ TOOLS=$(cd "$(dirname "$0")" && pwd)
 RC=${RC:-$TOOLS/../railcontrol}
 URL=http://localhost:$PORT/
 
+# waits until the process has ended, the port is closed before the database is written
 stop() {
-	curl -s -m 5 -o /dev/null "$URL?cmd=shutdown" || true
-	for i in $(seq 1 15); do ss -ltn | grep -q ":$PORT " || return 0; sleep 1; done
-	# shutdown waits for locos in automode, kill the instance listening on the port
+	local pid
 	pid=$(ss -ltnp | grep ":$PORT " | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
-	[ -n "$pid" ] && kill "$pid"
-	for i in $(seq 1 30); do ss -ltn | grep -q ":$PORT " || return 0; sleep 1; done
-	[ -n "$pid" ] && kill -9 "$pid"
-	for i in $(seq 1 5); do ss -ltn | grep -q ":$PORT " || return 0; sleep 1; done
+	[ -n "$pid" ] || return 0
+	curl -s -m 5 -o /dev/null "$URL?cmd=shutdown" || true
+	for i in $(seq 1 15); do kill -0 "$pid" 2>/dev/null || return 0; sleep 1; done
+	# shutdown waits for locos in automode
+	kill "$pid" 2>/dev/null || true
+	for i in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || return 0; sleep 1; done
+	kill -9 "$pid" 2>/dev/null || true
+	for i in $(seq 1 5); do kill -0 "$pid" 2>/dev/null || return 0; sleep 1; done
 	echo "instance on port $PORT does not stop" >&2; exit 1
 }
 start() {
