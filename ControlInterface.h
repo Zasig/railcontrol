@@ -98,6 +98,11 @@ class ControlInterface
 		{
 		}
 
+		// a short message for the user, shown in the status line
+		virtual void Info(__attribute__((unused)) const std::string& text)
+		{
+		}
+
 		virtual void AccessoryDelete(__attribute__((unused)) const AccessoryID accessoryID,
 			__attribute__((unused)) const std::string& name,
 			__attribute__((unused)) const std::string& matchKey)
@@ -407,6 +412,12 @@ class ControlInterface
 
 		virtual void ProgramReadMfx(__attribute__((unused)) const Address address)
 		{
+		}
+
+		// read the loco database of the hardware again, false if there is none
+		virtual bool ReloadLocoDatabase()
+		{
+			return false;
 		}
 
 		virtual void ProgramRead(__attribute__((unused)) const ProgramMode mode,

@@ -56,6 +56,11 @@ namespace Server { namespace Web
 				AddUpdate("warning", textSelector);
 			}
 
+			void Info(const std::string& text) override
+			{
+				AddUpdate("info", text);
+			}
+
 			bool NextUpdate(unsigned int& updateIDClient, std::string& s);
 
 			inline const std::string& GetName() const override

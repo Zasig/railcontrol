@@ -23,6 +23,7 @@ along with RailControl; see the file LICENCE. If not see
 #include <cstring>
 #include <string>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "DataTypes.h"
@@ -270,6 +271,21 @@ namespace Hardware
 			}
 
 			void SetLocoId(const LocoID locoId, const std::string& matckKey);
+
+			inline void Retain(const std::set<std::string>& matchKeys)
+			{
+				for (auto entry = entries.begin(); entry != entries.end();)
+				{
+					if (matchKeys.count(entry->first) == 0)
+					{
+						entry = entries.erase(entry);
+					}
+					else
+					{
+						++entry;
+					}
+				}
+			}
 
 			inline void UpdateSlaves()
 			{

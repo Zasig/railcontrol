@@ -121,6 +121,11 @@ namespace Hardware { namespace Protocols
 				MaerklinCANCommon::Accessory(protocol, address, state, on);
 			}
 
+			bool ReloadLocoDatabase() override
+			{
+				return MaerklinCANCommon::RestartMs2LocoImport();
+			}
+
 			void ProgramReadMfx(const Address address) override
 			{
 				MaerklinCANCommon::ProgramReadMfx(address);
@@ -207,6 +212,16 @@ namespace Hardware { namespace Protocols
 			virtual void CacheUpdateSlaves() override
 			{
 				locoCache.UpdateSlaves();
+			}
+
+			virtual LocoCacheEntry CacheGet(const std::string& matchKey) const override
+			{
+				return locoCache.Get(matchKey);
+			}
+
+			virtual void CacheRetain(const std::set<std::string>& matchKeys) override
+			{
+				locoCache.Retain(matchKeys);
 			}
 
 		private:

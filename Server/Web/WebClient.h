@@ -297,6 +297,7 @@ namespace Server { namespace Web
 			void HandleLocoList();
 			void HandleLocoAskDelete(const std::map<std::string, std::string>& arguments);
 			void HandleLocoDelete(const std::map<std::string, std::string>& arguments);
+			void HandleLocoReload();
 			void HandleLocoRelease(const std::map<std::string, std::string>& arguments);
 			void HandleLocoAddTimeTable(const std::map<std::string, std::string>& arguments);
 			void HandleMultipleUnitEdit(const std::map<std::string, std::string>& arguments);

@@ -171,6 +171,12 @@ namespace Hardware
 			{
 			}
 
+			// read the loco database of the hardware again, false if there is none
+			virtual bool ReloadLocoDatabase()
+			{
+				return false;
+			}
+
 			// read complete MFX decoder
 			virtual void ProgramReadMfx(__attribute__((unused)) const Address address)
 			{

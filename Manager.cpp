@@ -374,6 +374,16 @@ Manager::~Manager()
 	storage = nullptr;
 }
 
+void Manager::Info(const string& text)
+{
+	logger->Info(Languages::TextPlainMessage, text);
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		control.second->Info(text);
+	}
+}
+
 void Manager::Warning(Languages::TextSelector textSelector)
 {
 	logger->Warning(textSelector);
@@ -1124,6 +1134,257 @@ bool Manager::LocoSave(const DataModel::LocoConfig& locoConfig, string& result)
 		control.second->LocoSettings(locoID, name, locoConfig.GetMatchKey());
 	}
 	return true;
+}
+
+// true if both names contain the same number with at least two digits, e.g. "S. 81" and "81.232 SNCB"
+static bool HaveCommonNumber(const string& name1, const string& name2)
+{
+	auto numbers = [](const string& name)
+	{
+		std::set<string> out;
+		string number;
+		for (const char c : name + " ")
+		{
+			if (c >= '0' && c <= '9')
+			{
+				number += c;
+				continue;
+			}
+			if (number.size() >= 2)
+			{
+				out.insert(number);
+			}
+			number.clear();
+		}
+		return out;
+	};
+	const std::set<string> numbers1 = numbers(name1);
+	for (const string& number : numbers(name2))
+	{
+		if (numbers1.count(number))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void Manager::LocoSyncWithControl(const ControlID controlId,
+	const std::vector<std::string>& listNames,
+	const std::vector<Hardware::LocoCacheEntry>& received)
+{
+	if (listNames.empty())
+	{
+		// an empty list is more likely a failed read than an empty MS2
+		return;
+	}
+	const std::set<std::string> inList(listNames.begin(), listNames.end());
+
+	struct Orphan
+	{
+		LocoID locoId;
+		std::string name;
+		uint32_t mfxUid;
+		Protocol protocol;
+		Address address;
+	};
+	std::vector<Orphan> orphans; // locos whose hardware entry is gone
+	std::map<std::string,LocoID> unkeyed; // locos of this control without match key, by name
+	std::set<std::string> linked; // match keys that already have a loco
+	{
+		std::lock_guard<std::mutex> guard(locoMutex);
+		for (auto& entry : locos)
+		{
+			Loco* loco = entry.second;
+			if (loco->GetControlID() != controlId)
+			{
+				continue;
+			}
+			const std::string& matchKey = loco->GetMatchKey();
+			if (matchKey.empty())
+			{
+				unkeyed[loco->GetName()] = loco->GetID();
+				continue;
+			}
+			if (inList.count(matchKey) == 0)
+			{
+				orphans.push_back(Orphan{loco->GetID(), loco->GetName(), loco->GetMfxUid(), loco->GetProtocol(), loco->GetAddress()});
+				continue;
+			}
+			linked.insert(matchKey);
+			// the loco cache has already copied the hardware data into the loco, keep it
+			LocoSave(loco);
+		}
+	}
+
+	// takes over the hardware data into an existing loco and keeps its other settings
+	auto takeOver = [this](const LocoID locoId, const Hardware::LocoCacheEntry& entry) -> bool
+	{
+		LocoConfig config = GetLoco(locoId);
+		if (config.GetLocoID() != locoId)
+		{
+			return false;
+		}
+		config.SetName(entry.GetName());
+		config.SetMatchKey(entry.GetMatchKey());
+		config.SetProtocol(entry.GetProtocol());
+		config.SetAddress(entry.GetAddress());
+		config.SetMfxUid(entry.GetMfxUid());
+		config.SetFunctionStates(entry.GetFunctionStates());
+		std::string result;
+		if (!LocoSave(config, result))
+		{
+			logger->Warning(Languages::TextPlainMessage, result);
+			return false;
+		}
+		return true;
+	};
+
+	unsigned int created = 0;
+	unsigned int renamed = 0;
+	std::vector<const Hardware::LocoCacheEntry*> unknown;
+	for (const Hardware::LocoCacheEntry& entry : received)
+	{
+		const std::string& matchKey = entry.GetMatchKey();
+		if (matchKey.empty()
+			|| (entry.GetType() != LocoTypeLoco)
+			|| (entry.GetProtocol() == ProtocolNone)
+			|| (linked.count(matchKey) == 1)
+			|| (inList.count(matchKey) == 0))
+		{
+			continue;
+		}
+
+		// same decoder: the mfx UID does not change with name or address
+		if (entry.GetMfxUid() != 0)
+		{
+			auto orphan = std::find_if(orphans.begin(), orphans.end(),
+				[&entry](const Orphan& o) { return o.mfxUid == entry.GetMfxUid(); });
+			if (orphan != orphans.end())
+			{
+				if (takeOver(orphan->locoId, entry))
+				{
+					logger->Info(Languages::TextMs2LocoRenamed, orphan->name, entry.GetName(),
+						Utils::Utils::ProtocolToString(entry.GetProtocol()), entry.GetAddress());
+					++renamed;
+					linked.insert(matchKey);
+				}
+				orphans.erase(orphan);
+				continue;
+			}
+		}
+
+		// a loco created in RailControl with the same name but without link to the hardware
+		auto sameName = unkeyed.find(entry.GetName());
+		if (sameName != unkeyed.end())
+		{
+			if (takeOver(sameName->second, entry))
+			{
+				linked.insert(matchKey);
+			}
+			unkeyed.erase(sameName);
+			continue;
+		}
+
+		unknown.push_back(&entry);
+	}
+
+	// two different mfx UIDs are two different decoders, whatever name and address say
+	auto differentDecoder = [](const Hardware::LocoCacheEntry& entry, const Orphan& orphan)
+	{
+		return (entry.GetMfxUid() != 0) && (orphan.mfxUid != 0) && (entry.GetMfxUid() != orphan.mfxUid);
+	};
+
+	// same protocol and address with another name: the loco was renamed
+	for (auto iterator = unknown.begin(); iterator != unknown.end();)
+	{
+		const Hardware::LocoCacheEntry& entry = **iterator;
+		auto sameAddress = [&entry, &differentDecoder](const Orphan& o)
+		{
+			return (o.protocol == entry.GetProtocol()) && (o.address == entry.GetAddress()) && !differentDecoder(entry, o);
+		};
+		auto orphan = std::find_if(orphans.begin(), orphans.end(), sameAddress);
+		if ((orphan == orphans.end())
+			|| (std::count_if(orphans.begin(), orphans.end(), sameAddress) != 1)
+			|| !takeOver(orphan->locoId, entry))
+		{
+			++iterator;
+			continue;
+		}
+		logger->Info(Languages::TextMs2LocoRenamed, orphan->name, entry.GetName(),
+			Utils::Utils::ProtocolToString(entry.GetProtocol()), entry.GetAddress());
+		++renamed;
+		linked.insert(entry.GetMatchKey());
+		orphans.erase(orphan);
+		iterator = unknown.erase(iterator);
+	}
+
+	// Exactly one loco gone and exactly one new: the loco was registered again with another protocol or address,
+	// but only if the names have a number in common. Otherwise it is another loco that must not get the settings.
+	// Without the data of all locos in the list it is not sure that there is only one new loco.
+	std::set<std::string> receivedKeys;
+	for (const Hardware::LocoCacheEntry& entry : received)
+	{
+		receivedKeys.insert(entry.GetMatchKey());
+	}
+	const bool allReceived = std::all_of(inList.begin(), inList.end(),
+		[&linked, &receivedKeys](const std::string& name) { return linked.count(name) || receivedKeys.count(name); });
+	if (allReceived && (unknown.size() == 1) && (orphans.size() == 1))
+	{
+		const Hardware::LocoCacheEntry& entry = *unknown.front();
+		const Orphan& orphan = orphans.front();
+		if (!differentDecoder(entry, orphan)
+			&& HaveCommonNumber(orphan.name, entry.GetName())
+			&& takeOver(orphan.locoId, entry))
+		{
+			logger->Info(Languages::TextMs2LocoRenamed, orphan.name, entry.GetName(),
+				Utils::Utils::ProtocolToString(entry.GetProtocol()), entry.GetAddress());
+			++renamed;
+			unknown.clear();
+			orphans.clear();
+		}
+	}
+
+	for (const Hardware::LocoCacheEntry* entry : unknown)
+	{
+		LocoConfig config(*entry);
+		config.SetLocoID(LocoNone);
+		config.SetMaxSpeed(MaxSpeed);
+		config.SetTravelSpeed(DefaultTravelSpeed);
+		config.SetReducedSpeed(DefaultReducedSpeed);
+		config.SetCreepingSpeed(DefaultCreepingSpeed);
+		config.SetPropulsion(PropulsionOther);
+		config.SetTrainType(TrainTypeOther);
+		std::string result;
+		if (!LocoSave(config, result))
+		{
+			logger->Warning(Languages::TextPlainMessage, result);
+			continue;
+		}
+		logger->Info(Languages::TextMs2LocoCreated, entry->GetName(),
+			Utils::Utils::ProtocolToString(entry->GetProtocol()), entry->GetAddress());
+		++created;
+	}
+
+	for (const Orphan& orphan : orphans)
+	{
+		logger->Warning(Languages::TextMs2LocoMissing, orphan.name);
+	}
+	Info(Logger::Logger::Format(Languages::GetText(Languages::TextMs2LocoSyncDone), listNames.size(), created, renamed));
+}
+
+unsigned int Manager::ReloadLocoDatabases()
+{
+	unsigned int started = 0;
+	std::lock_guard<std::mutex> guard(controlMutex);
+	for (auto& control : controls)
+	{
+		if (control.second->ReloadLocoDatabase())
+		{
+			++started;
+		}
+	}
+	return started;
 }
 
 bool Manager::LocoDelete(const LocoID locoID, string& result)

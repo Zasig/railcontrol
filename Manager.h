@@ -54,6 +54,9 @@ class Manager
 
 		void Warning(Languages::TextSelector textSelector);
 
+		// logs the text and shows it to the user
+		void Info(const std::string& text);
+
 		// booster
 		inline BoosterState Booster() const
 		{
@@ -142,6 +145,18 @@ class Manager
 		}
 
 		bool LocoSave(const DataModel::LocoConfig& locoConfig, std::string& result);
+
+		// Brings the locos of a control in line with the loco list of its hardware (MS2):
+		// listNames are all names in the hardware list, received the locos whose data arrived.
+		// Unknown locos are created, a renamed loco keeps its settings (same mfx UID, same protocol and
+		// address, or exactly one loco missing and one new with a common number in the name),
+		// locos missing in the hardware stay unchanged.
+		void LocoSyncWithControl(const ControlID controlId,
+			const std::vector<std::string>& listNames,
+			const std::vector<Hardware::LocoCacheEntry>& received);
+
+		// Asks all controls with a loco database to read it again, returns how many started.
+		unsigned int ReloadLocoDatabases();
 
 		bool LocoDelete(const LocoID locoID,
 			std::string& result);

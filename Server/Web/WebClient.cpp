@@ -347,6 +347,10 @@ namespace Server { namespace Web
 			{
 				HandleLocoDelete(arguments);
 			}
+			else if (cmd.compare("locoreload") == 0)
+			{
+				HandleLocoReload();
+			}
 			else if (cmd.compare("locorelease") == 0)
 			{
 				HandleLocoRelease(arguments);
@@ -1675,6 +1679,18 @@ namespace Server { namespace Web
 		ReplyHtmlWithHeaderAndParagraph(state ? Languages::TextLocoFunctionIsOn : Languages::TextLocoFunctionIsOff, manager.GetLocoBaseName(locoBaseIdentifier), function);
 	}
 
+	void WebClient::HandleLocoReload()
+	{
+		if (manager.ReloadLocoDatabases() == 0)
+		{
+			manager.Warning(Languages::TextMs2LocoReloadNoMs2);
+			ReplyHtmlWithHeaderAndParagraph(Languages::TextMs2LocoReloadNoMs2);
+			return;
+		}
+		manager.Info(Languages::GetText(Languages::TextMs2LocoReloadStarted));
+		ReplyHtmlWithHeaderAndParagraph(Languages::TextMs2LocoReloadStarted);
+	}
+
 	void WebClient::HandleLocoRelease(const map<string, string>& arguments)
 	{
 		bool ret = false;
@@ -2510,6 +2526,7 @@ namespace Server { namespace Web
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(table));
 		content.AddChildTag(HtmlTagButtonCancel());
 		content.AddChildTag(HtmlTagButtonPopupWide(Languages::TextNew, "locoedit_0", "locolist"));
+		content.AddChildTag(HtmlTagButtonCommandWide(Languages::TextMs2LocoReload, "locoreload", map<string,string>(), "cancelEditForm();"));
 		ReplyHtmlWithHeader(content);
 	}
 

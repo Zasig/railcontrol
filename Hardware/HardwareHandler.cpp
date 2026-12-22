@@ -595,6 +595,15 @@ namespace Hardware
 		}
 	}
 
+	bool HardwareHandler::ReloadLocoDatabase()
+	{
+		if (!instance)
+		{
+			return false;
+		}
+		return instance->ReloadLocoDatabase();
+	}
+
 	void HardwareHandler::ProgramReadMfx(const Address address)
 	{
 		if ((!instance))

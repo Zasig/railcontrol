@@ -26,6 +26,9 @@ along with RailControl; see the file LICENCE. If not see
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
+#include <string>
+#include <vector>
 
 #include "DataModel/AccessoryBase.h"
 #include "DataModel/LocoFunctions.h"
@@ -65,6 +68,9 @@ namespace Hardware { namespace Protocols
 				const bool on);
 
 			void ProgramReadMfx(const Address address);
+
+			// read the loco list of the MS2 again, false if there is no MS2
+			bool RestartMs2LocoImport();
 			void ProgramRead(const ProgramMode mode, const Address address, const CvNumber cv, const uint8_t count = 1);
 			void ProgramWrite(const ProgramMode mode, const Address address, const CvNumber cv, const CvValue value) override;
 
@@ -102,7 +108,8 @@ namespace Hardware { namespace Protocols
 				ms2Detected(false),
 				ms2LocoListRequested(false),
 				ms2LocoListReceived(false),
-				ms2Retries(0)
+				ms2Retries(0),
+				ms2SyncPending(false)
 			{
 				logger->Debug(Languages::TextMaerklinCanStarting, uid, Utils::Integer::IntegerToHex(hash, 4), Languages::GetOnOff(isCs2MainEmulation));
 			}
@@ -132,6 +139,18 @@ namespace Hardware { namespace Protocols
 			virtual LocoID CacheDelete(const std::string& matchKey) = 0;
 
 			virtual void CacheUpdateSlaves() = 0;
+
+			virtual LocoCacheEntry CacheGet(__attribute__((unused)) const std::string& matchKey) const
+			{
+				return LocoCacheEntry(controlID);
+			}
+
+			// drops cache entries whose match key is not in matchKeys
+			virtual void CacheRetain(__attribute__((unused)) const std::set<std::string>& matchKeys)
+			{
+			}
+
+			void Ms2SyncLocos();
 
 			void IncrementMfxCounter();
 
@@ -501,6 +520,9 @@ namespace Hardware { namespace Protocols
 			std::deque<std::string> ms2PendingLocos; // locos whose data is not yet requested
 			std::string ms2CurrentLoco; // loco whose data is requested, empty if none
 			unsigned int ms2Retries;
+			std::vector<std::string> ms2ListNames; // all names of the last loco list
+			std::vector<std::string> ms2ReceivedLocos; // locos whose data arrived since then
+			bool ms2SyncPending; // the locos are synced when all data has arrived
 			std::chrono::steady_clock::time_point ms2LastRequest;
 
 			static const uint8_t EmulateCS2VersionMajor = 4;

@@ -611,6 +611,7 @@ namespace Hardware { namespace Protocols
 	void MaerklinCANCommon::RequestNextMs2Loco()
 	{
 		std::string name;
+		bool sync = false;
 		{
 			std::lock_guard<std::mutex> guard(ms2Mutex);
 			ms2CurrentLoco.clear();
@@ -622,11 +623,70 @@ namespace Hardware { namespace Protocols
 			}
 			if (name.empty())
 			{
-				return;
+				sync = ms2SyncPending;
+				ms2SyncPending = false;
 			}
-			ms2CurrentLoco = name;
+			else
+			{
+				ms2CurrentLoco = name;
+			}
+		}
+		if (sync)
+		{
+			Ms2SyncLocos();
+			return;
+		}
+		if (name.empty())
+		{
+			return;
 		}
 		RequestMs2LocoInfo(name);
+	}
+
+	void MaerklinCANCommon::Ms2SyncLocos()
+	{
+		std::vector<std::string> listNames;
+		std::vector<std::string> receivedNames;
+		{
+			std::lock_guard<std::mutex> guard(ms2Mutex);
+			listNames = ms2ListNames;
+			receivedNames = ms2ReceivedLocos;
+		}
+		std::vector<LocoCacheEntry> received;
+		for (const std::string& name : receivedNames)
+		{
+			LocoCacheEntry entry = CacheGet(name);
+			if (entry.GetMatchKey().compare(name) == 0)
+			{
+				received.push_back(entry);
+			}
+		}
+		logger->Debug("MS2: syncing " + std::to_string(received.size()) + " of " + std::to_string(listNames.size()) + " locos");
+		manager->LocoSyncWithControl(controlID, listNames, received);
+		if (listNames.size())
+		{
+			// locos that are not in the MS2 anymore can not be imported any more
+			CacheRetain(std::set<std::string>(listNames.begin(), listNames.end()));
+		}
+	}
+
+	bool MaerklinCANCommon::RestartMs2LocoImport()
+	{
+		if (!run || !ms2Detected || (hasCs2Main && !isCs2MainEmulation))
+		{
+			return false;
+		}
+		{
+			std::lock_guard<std::mutex> guard(ms2Mutex);
+			ms2PendingLocos.clear();
+			ms2CurrentLoco.clear();
+			ms2Retries = 0;
+			ms2SyncPending = false;
+		}
+		ms2LocoListReceived = false;
+		// the ping sender requests the list within a few seconds
+		ms2LocoListRequested = false;
+		return true;
 	}
 
 	static std::string TrimMs2(const std::string& line)
@@ -683,6 +743,9 @@ namespace Hardware { namespace Protocols
 		{
 			std::lock_guard<std::mutex> guard(ms2Mutex);
 			ms2PendingLocos = names;
+			ms2ListNames.assign(names.begin(), names.end());
+			ms2ReceivedLocos.clear();
+			ms2SyncPending = true;
 		}
 		RequestNextMs2Loco();
 	}
@@ -734,6 +797,10 @@ namespace Hardware { namespace Protocols
 		{
 			std::lock_guard<std::mutex> guard(ms2Mutex);
 			expected = (name.length() && (name.compare(ms2CurrentLoco) == 0));
+			if (expected)
+			{
+				ms2ReceivedLocos.push_back(name);
+			}
 		}
 		ParseCs2File(cs2Lines);
 		if (expected)
