@@ -1096,10 +1096,13 @@ namespace Import
 					++result.skipped;
 					continue;
 				}
+				// contacts 1001-2000 are the contacts 1-1000 of bus 1 and so on
+				const FeedbackBus bus = static_cast<FeedbackBus>((contact - 1) / 1000);
+				const FeedbackPin pin = static_cast<FeedbackPin>((contact - 1) % 1000 + 1);
 				string saveResult;
 				if (!manager.FeedbackSave(FeedbackNone, name, DataModel::LayoutItem::VisibleNo, 0, 0, 0,
-					DataModel::LayoutItem::Rotation0, options.controlId, "", static_cast<FeedbackPin>(contact),
-					FeedbackDeviceNone, FeedbackBusNone, false, DataModel::FeedbackTypeDefault, RouteNone, saveResult))
+					DataModel::LayoutItem::Rotation0, options.controlId, "", pin,
+					FeedbackDeviceNone, bus, false, DataModel::FeedbackTypeDefault, RouteNone, saveResult))
 				{
 					result.messages.push_back("Feedback " + name + ": " + saveResult);
 					++result.skipped;
