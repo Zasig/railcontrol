@@ -1163,6 +1163,7 @@ class Languages
 			TextWdpImportRoutes,
 			TextWdpImportReport,
 			TextWdpImportReportLink,
+			TextWagonSavedImageNotScaled,
 			MaxTexts
 		};
 

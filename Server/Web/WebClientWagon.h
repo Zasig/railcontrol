@@ -43,7 +43,7 @@ namespace Server { namespace Web
 			}
 
 			void HandleWagonEdit(const std::map<std::string,std::string>& arguments);
-			void HandleWagonSave(const std::map<std::string,std::string>& arguments);
+			void HandleWagonSave(const std::map<std::string,std::string>& arguments, const std::string& postFile);
 			void HandleWagonList();
 			void HandleWagonAskDelete(const std::map<std::string,std::string>& arguments);
 			void HandleWagonDelete(const std::map<std::string,std::string>& arguments);

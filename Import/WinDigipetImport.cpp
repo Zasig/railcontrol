@@ -36,6 +36,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Import/WinDigipetImport.h"
 #include "Import/ZipArchive.h"
 #include "Manager.h"
+#include "Utils/Image.h"
 
 using std::map;
 using std::set;
@@ -364,6 +365,35 @@ namespace Import
 		string locoPropulsions;
 		string wagons;
 		const unsigned int locosBefore = result.locosCreated;
+		// the pictures of the vehicles are the files of the directory Lokbilder
+		unsigned int locoImages = 0;
+		unsigned int wagonImages = 0;
+		bool imagesScaled = true;
+		const auto vehicleImage = [&](const size_t row, const string& name) -> string
+		{
+			const string path = Trim(table.Get(row, "BildDatei"));
+			const size_t directoryEnd = path.find_last_of("\\/");
+			const string fileName = directoryEnd == string::npos ? path : path.substr(directoryEnd + 1);
+			string image;
+			if (fileName.empty())
+			{
+				return image;
+			}
+			string imageError;
+			if (!zip.Extract(fileName, image, imageError))
+			{
+				result.messages.push_back("Picture of " + name + " skipped: " + imageError);
+				return string();
+			}
+			return image;
+		};
+		const auto scaleImage = [&](const string& image, const unsigned int width, const unsigned int height) -> string
+		{
+			bool scaled = true;
+			const string out = Utils::Image::Scale(image, width, height, scaled);
+			imagesScaled = imagesScaled && scaled;
+			return out;
+		};
 		for (size_t row = 0; row < table.rows.size(); ++row)
 		{
 			const string description = Trim(table.Get(row, "Beschreibung"));
@@ -413,7 +443,8 @@ namespace Import
 				}
 				WagonID wagonID = WagonNone;
 				string saveResult;
-				if (!manager.WagonSave(wagonID, wagonName, length, trainType, saveResult))
+				const string image = scaleImage(vehicleImage(row, wagonName), Utils::Image::VehicleWidth, Utils::Image::VehicleHeight);
+				if (!manager.WagonSave(wagonID, wagonName, length, trainType, image, saveResult))
 				{
 					result.messages.push_back("Wagon " + wagonName + ": " + saveResult);
 					++result.skipped;
@@ -422,6 +453,7 @@ namespace Import
 				wagonIdsById[table.GetInt(row, "ID")] = wagonID;
 				wagons += (wagons.empty() ? "" : ", ") + wagonName + " (" + to_string(length) + " cm, " + trainTypeText + ")";
 				++result.wagonsCreated;
+				wagonImages += image.empty() ? 0 : 1;
 				continue;
 			}
 			if (usedNames.count(name) && !description.empty() && description != name)
@@ -483,6 +515,9 @@ namespace Import
 			{
 				unknownPropulsion += (unknownPropulsion.empty() ? "" : ", ") + name;
 			}
+			const string image = vehicleImage(row, name);
+			config.SetImage(scaleImage(image, Utils::Image::VehicleWidth, Utils::Image::VehicleHeight));
+			config.SetCs2Image(scaleImage(image, Utils::Image::Cs2Width, Utils::Image::Cs2Height));
 			string saveResult;
 			if (!manager.LocoSave(config, saveResult))
 			{
@@ -491,6 +526,7 @@ namespace Import
 				continue;
 			}
 			++result.locosCreated;
+			locoImages += image.empty() ? 0 : 1;
 		}
 		if (result.locosCreated > locosBefore)
 		{
@@ -500,6 +536,12 @@ namespace Import
 			result.checks.push_back("Locos, propulsion: " + locoPropulsions);
 			result.checks.push_back("Locos: all locos are imported as push-pull trains because Win-Digipet routes may change the direction of travel."
 				" Clear this for locos that must not reverse with a train.");
+		}
+		if (locoImages > 0 || wagonImages > 0)
+		{
+			result.checks.push_back("Pictures: " + to_string(locoImages) + " of locos and " + to_string(wagonImages)
+				+ " of wagons imported, a train shows the picture of its first loco"
+				+ (imagesScaled ? "" : ". Some pictures could not be scaled: unknown format, or neither ImageMagick nor ffmpeg is installed"));
 		}
 		if (!unknownPropulsion.empty())
 		{
@@ -2984,6 +3026,10 @@ namespace Import
 					++unknownVehicles;
 					continue;
 				}
+				if (std::find(locos.begin(), locos.end(), loco.GetLocoID()) != locos.end())
+				{
+					continue;
+				}
 				if (locos.empty())
 				{
 					leadName = locoName->second;
@@ -3022,12 +3068,14 @@ namespace Import
 				locoLength += manager.GetLoco(locoId).GetLength();
 			}
 			vector<DataModel::Relation*> slaves;
+			Priority locoPriority = 1;
 			for (auto locoId : locos)
 			{
 				slaves.push_back(new DataModel::Relation(&manager,
 					DataModel::ObjectIdentifier(ObjectTypeMultipleUnit, MultipleUnitNone),
 					DataModel::ObjectIdentifier(ObjectTypeLoco, locoId),
-					DataModel::Relation::RelationTypeMultipleUnitLoco));
+					DataModel::Relation::RelationTypeMultipleUnitLoco,
+					locoPriority++));
 			}
 			vector<DataModel::Relation*> wagonRelations;
 			Priority priority = 1;

@@ -242,11 +242,6 @@ namespace Server { namespace Web
 				const std::string& key,
 				const std::string& defaultValue = "");
 
-			std::string ReformatLocoImage(const std::string& image,
-				const unsigned int width,
-				const unsigned int height,
-				bool& success) const;
-
 			void DeliverFile(const std::string& virtualFile);
 
 			void DeliverFileInternal(FILE* filePointer,
@@ -298,7 +293,7 @@ namespace Server { namespace Web
 			void HandleLocoFunction(const std::map<std::string, std::string>& arguments);
 			void HandleLocoEdit(const std::map<std::string, std::string>& arguments);
 			void HandleLocoSave(const std::map<std::string, std::string>& arguments, const std::string& postFile);
-			void HandleLocoImage(const std::string& uri);
+			void HandleImage(const std::string& uri);
 			void HandleLocoList();
 			void HandleLocoAskDelete(const std::map<std::string, std::string>& arguments);
 			void HandleLocoDelete(const std::map<std::string, std::string>& arguments);

@@ -1016,6 +1016,33 @@ string Manager::GetLocoImage(const LocoID locoID) const
 	return loco->GetImage();
 }
 
+string Manager::GetMultipleUnitImage(const MultipleUnitID multipleUnitID) const
+{
+	vector<LocoID> locoIDs;
+	{
+		std::lock_guard<std::mutex> guard(multipleUnitMutex);
+		const MultipleUnit* multipleUnit = GetMultipleUnitInternal(multipleUnitID);
+		if (!multipleUnit)
+		{
+			return string();
+		}
+		if (!multipleUnit->GetImage().empty())
+		{
+			return multipleUnit->GetImage();
+		}
+		locoIDs = multipleUnit->GetSlaveIDs();
+	}
+	for (auto locoID : locoIDs)
+	{
+		const string image = GetLocoImage(locoID);
+		if (!image.empty())
+		{
+			return image;
+		}
+	}
+	return string();
+}
+
 const string& Manager::GetLocoName(const LocoID locoID) const
 {
 	std::lock_guard<std::mutex> guard(locoMutex);
@@ -5996,10 +6023,18 @@ const map<string,DataModel::Wagon*> Manager::WagonListByName() const
 	return out;
 }
 
+string Manager::GetWagonImage(const WagonID wagonID) const
+{
+	std::lock_guard<std::mutex> guard(wagonMutex);
+	const auto wagon = wagons.find(wagonID);
+	return wagon == wagons.end() ? string() : wagon->second->GetImage();
+}
+
 bool Manager::WagonSave(WagonID& wagonID,
 	const string& name,
 	const Length length,
 	const TrainType trainType,
+	const string& image,
 	string& result)
 {
 	Wagon* wagon = GetWagon(wagonID);
@@ -6021,6 +6056,10 @@ bool Manager::WagonSave(WagonID& wagonID,
 		wagon->SetName(checkedName);
 		wagon->SetLength(length);
 		wagon->SetTrainType(trainType);
+		if (!image.empty())
+		{
+			wagon->SetImage(image);
+		}
 	}
 
 	if (storage)

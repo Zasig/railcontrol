@@ -78,8 +78,19 @@ namespace DataModel
 				this->trainType = trainType;
 			}
 
+			inline const std::string& GetImage() const
+			{
+				return image;
+			}
+
+			inline void SetImage(const std::string& image)
+			{
+				this->image = image;
+			}
+
 		private:
 			Length length;
 			TrainType trainType;
+			std::string image;
 	};
 } // namespace DataModel

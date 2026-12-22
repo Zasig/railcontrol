@@ -135,6 +135,9 @@ class Manager
 
 		std::string GetLocoImage(const LocoID locoID) const;
 
+		// a multiple unit without own picture has the picture of its first loco that has one
+		std::string GetMultipleUnitImage(const MultipleUnitID multipleUnitID) const;
+
 		const DataModel::LocoConfig GetLocoOfConfigByMatchKey(const ControlID controlId, const std::string& matchKey) const;
 
 		DataModel::Loco* GetLocoByMatchKey(const ControlID controlId, const std::string& matchKey) const;
@@ -824,14 +827,18 @@ class Manager
 		// wagon
 		DataModel::Wagon* GetWagon(const WagonID wagonID) const;
 
+		std::string GetWagonImage(const WagonID wagonID) const;
+
 		const std::map<std::string,DataModel::Wagon*> WagonListByName() const;
 
 		// saves the wagon and updates length and train type of the trains with this wagon
 		// wagonID: WagonNone for a new wagon, returns the ID of the saved wagon
+		// image: the picture stays as it is if empty
 		bool WagonSave(WagonID& wagonID,
 			const std::string& name,
 			const Length length,
 			const TrainType trainType,
+			const std::string& image,
 			std::string& result);
 
 		// a wagon of a train can not be deleted

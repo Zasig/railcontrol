@@ -349,6 +349,8 @@ Storage/StorageInterface.h
 Storage/StorageParams.h
 Storage/TransactionGuard.cpp
 Storage/TransactionGuard.h
+Utils/Image.cpp
+Utils/Image.h
 Utils/Integer.cpp
 Utils/Integer.h
 Utils/Network.cpp

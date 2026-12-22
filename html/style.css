@@ -1073,6 +1073,7 @@ button:active {
 img {
 	width: 235px;
 	height: 100px;
+	object-fit: contain;
 }
 
 .turntable_pit {

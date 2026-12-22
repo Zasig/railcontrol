@@ -22,12 +22,15 @@ along with RailControl; see the file LICENCE. If not see
 #include <string>
 
 #include "DataModel/Wagon.h"
+#include "Utils/Image.h"
 #include "Utils/Utils.h"
 #include "Server/Web/HtmlTag.h"
 #include "Server/Web/HtmlTagButtonCancel.h"
 #include "Server/Web/HtmlTagButtonOK.h"
 #include "Server/Web/HtmlTagButtonPopupWide.h"
+#include "Server/Web/HtmlTagImage.h"
 #include "Server/Web/HtmlTagInputHidden.h"
+#include "Server/Web/HtmlTagInputImageWithLabel.h"
 #include "Server/Web/HtmlTagInputIntegerWithLabel.h"
 #include "Server/Web/HtmlTagInputTextWithLabel.h"
 #include "Server/Web/WebClient.h"
@@ -47,9 +50,11 @@ namespace Server { namespace Web
 		string name = Languages::GetText(Languages::TextNew);
 		Length length = 0;
 		TrainType trainType = TrainTypeUnknown;
+		bool hasImage = false;
 		const Wagon* wagon = manager.GetWagon(wagonID);
 		if (wagon)
 		{
+			hasImage = !wagon->GetImage().empty();
 			name = wagon->GetName();
 			length = wagon->GetLength();
 			trainType = wagon->GetTrainType();
@@ -60,11 +65,17 @@ namespace Server { namespace Web
 
 		HtmlTag formContent("form");
 		formContent.AddId("editform");
+		formContent.AddAttribute("enctype", "multipart/form-data");
 		formContent.AddChildTag(HtmlTagInputHidden("cmd", "wagonsave"));
 		formContent.AddChildTag(HtmlTagInputHidden("wagon", to_string(wagonID)));
 		formContent.AddChildTag(HtmlTagInputTextWithLabel("name", Languages::TextName, name).AddAttribute("onkeyup", "updateName();"));
 		formContent.AddChildTag(HtmlTagInputIntegerWithLabel("length", Languages::TextLength, length, 0, 99999));
 		formContent.AddChildTag(WebClientStatic::HtmlTagSelectTrainType(trainType));
+		formContent.AddChildTag(HtmlTagInputImageWithLabel("image", Languages::TextImage));
+		if (hasImage)
+		{
+			formContent.AddChildTag(HtmlTagImage("/images/wagons/" + to_string(wagonID) + "/", name));
+		}
 
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(formContent));
 		content.AddChildTag(HtmlTagButtonCancel());
@@ -72,16 +83,23 @@ namespace Server { namespace Web
 		client.ReplyHtmlWithHeader(content);
 	}
 
-	void WebClientWagon::HandleWagonSave(const map<string, string>& arguments)
+	void WebClientWagon::HandleWagonSave(const map<string, string>& arguments, const string& postFile)
 	{
 		WagonID wagonID = Utils::Utils::GetIntegerMapEntry(arguments, "wagon", WagonNone);
 		const string name = Utils::Utils::GetStringMapEntry(arguments, "name");
 		const Length length = Utils::Utils::GetIntegerMapEntry(arguments, "length", 0);
 		const TrainType trainType = static_cast<TrainType>(Utils::Utils::GetIntegerMapEntry(arguments, "type", TrainTypeUnknown));
+		bool imageScaled = true;
+		const string image = Utils::Image::Scale(postFile, Utils::Image::VehicleWidth, Utils::Image::VehicleHeight, imageScaled);
 		string result;
-		if (!manager.WagonSave(wagonID, name, length, trainType, result))
+		if (!manager.WagonSave(wagonID, name, length, trainType, image, result))
 		{
 			client.ReplyResponse(WebClient::ResponseError, result);
+			return;
+		}
+		if (!imageScaled)
+		{
+			client.ReplyResponse(WebClient::ResponseWarning, Languages::TextWagonSavedImageNotScaled, name);
 			return;
 		}
 		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextWagonSaved, name);

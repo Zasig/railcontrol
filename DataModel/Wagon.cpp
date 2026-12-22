@@ -34,7 +34,8 @@ namespace DataModel
 	{
 		return "objectType=Wagon;" + Object::Serialize()
 			+ ";length=" + to_string(length)
-			+ ";traintype=" + to_string(static_cast<unsigned int>(trainType));
+			+ ";traintype=" + to_string(static_cast<unsigned int>(trainType))
+			+ ";image=" + SerializeBinaryData(image);
 	}
 
 	void Wagon::Deserialize(const std::string& serialized)
@@ -48,5 +49,6 @@ namespace DataModel
 		Object::Deserialize(arguments);
 		length = static_cast<Length>(Utils::Utils::GetIntegerMapEntry(arguments, "length", 0));
 		trainType = static_cast<TrainType>(Utils::Utils::GetIntegerMapEntry(arguments, "traintype", TrainTypeUnknown));
+		image = DeserializeBinaryData(Utils::Utils::GetStringMapEntry(arguments, "image"));
 	}
 } // namespace DataModel

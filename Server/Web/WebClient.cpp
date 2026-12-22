@@ -77,6 +77,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagLabel.h"
 #include "Server/Web/WebClientStatic.h"
 #include "Server/Web/WebServer.h"
+#include "Utils/Image.h"
 #include "Utils/Integer.h"
 #include "Utils/Sound.h"
 #include "Utils/Utils.h"
@@ -96,6 +97,11 @@ using std::vector;
 
 namespace Server { namespace Web
 {
+	namespace
+	{
+		const string ImagePrefix("/images/");
+	}
+
 	WebClient::~WebClient()
 	{
 		run = false;
@@ -241,7 +247,6 @@ namespace Server { namespace Web
 			}
 
 			const string cmd = Utils::Utils::GetStringMapEntry(arguments, "cmd");
-			const string locoImagePrefix = "/images/locos/";
 
 			// handle requests
 			if (uri.compare("/") == 0 && cmd.empty())
@@ -800,7 +805,7 @@ namespace Server { namespace Web
 			}
 			else if (cmd.compare("wagonsave") == 0)
 			{
-				wagon.HandleWagonSave(arguments);
+				wagon.HandleWagonSave(arguments, postFile);
 			}
 			else if (cmd.compare("wagonaskdelete") == 0)
 			{
@@ -1000,9 +1005,9 @@ namespace Server { namespace Web
 			{
 				HandleUpdater(headers);
 			}
-			else if (uri.compare(0, locoImagePrefix.length(), locoImagePrefix) == 0)
+			else if (uri.compare(0, ImagePrefix.length(), ImagePrefix) == 0)
 			{
-				HandleLocoImage(uri);
+				HandleImage(uri);
 			}
 			else
 			{
@@ -2277,81 +2282,6 @@ namespace Server { namespace Web
 		ReplyHtmlWithHeader(content);
 	}
 
-	string WebClient::ReformatLocoImage(const string& image,
-		const unsigned int width,
-		const unsigned int height,
-		bool& success) const
-	{
-		success = true;
-		if (image.empty())
-		{
-			return image;
-		}
-
-		success = false;
-		char inputTemplate[] = "/tmp/railcontrol-loco-image-in-XXXXXX";
-		char outputTemplate[] = "/tmp/railcontrol-loco-image-out-XXXXXX";
-		const int inputFile = mkstemp(inputTemplate);
-		const int outputFile = mkstemp(outputTemplate);
-		if (inputFile < 0 || outputFile < 0)
-		{
-			if (inputFile >= 0)
-			{
-				close(inputFile);
-				remove(inputTemplate);
-			}
-			if (outputFile >= 0)
-			{
-				close(outputFile);
-				remove(outputTemplate);
-			}
-			return image;
-		}
-
-		close(inputFile);
-		close(outputFile);
-		{
-			std::ofstream input(inputTemplate, std::ios::binary);
-			if (!input.is_open())
-			{
-				remove(inputTemplate);
-				remove(outputTemplate);
-				return image;
-			}
-			input.write(image.data(), image.size());
-		}
-
-		const string imageSize = to_string(width) + "x" + to_string(height);
-		const string commandArguments = " \"" + string(inputTemplate) + "\" -auto-orient -resize \"" + to_string(width) + "x>\" -gravity center -crop " + imageSize + "+0+0 +repage \"png:" + string(outputTemplate) + "\"";
-		int ret = system(("magick" + commandArguments).c_str());
-		if (ret != 0)
-		{
-			ret = system(("convert" + commandArguments).c_str());
-		}
-
-		string reformattedImage;
-		if (ret == 0)
-		{
-			std::ifstream output(outputTemplate, std::ios::binary);
-			if (output.is_open())
-			{
-				std::ostringstream buffer;
-				buffer << output.rdbuf();
-				reformattedImage = buffer.str();
-			}
-		}
-
-		remove(inputTemplate);
-		remove(outputTemplate);
-		if (reformattedImage.empty())
-		{
-			return image;
-		}
-
-		success = true;
-		return reformattedImage;
-	}
-
 	void WebClient::HandleLocoSave(const map<string, string>& arguments, const string& postFile)
 	{
 		const LocoID locoId = Utils::Utils::GetIntegerMapEntry(arguments, "loco", LocoNone);
@@ -2412,8 +2342,8 @@ namespace Server { namespace Web
 		string result;
 		bool imageSuccess = true;
 		bool cs2ImageSuccess = true;
-		const string image = ReformatLocoImage(postFile, 235, 100, imageSuccess);
-		const string cs2image = ReformatLocoImage(postFile, 128, 48, cs2ImageSuccess);
+		const string image = Utils::Image::Scale(postFile, Utils::Image::VehicleWidth, Utils::Image::VehicleHeight, imageSuccess);
+		const string cs2image = Utils::Image::Scale(postFile, Utils::Image::Cs2Width, Utils::Image::Cs2Height, cs2ImageSuccess);
 		const bool imageScaled = (imageSuccess && cs2ImageSuccess);
 
 		DataModel::LocoConfig locoConfig(LocoTypeLoco);
@@ -2451,14 +2381,32 @@ namespace Server { namespace Web
 		ReplyResponse(ResponseInfo, Languages::TextLocoSaved, name);
 	}
 
-	void WebClient::HandleLocoImage(const string& uri)
+	void WebClient::HandleImage(const string& uri)
 	{
-		const string prefix = "/images/locos/";
-		const size_t idStart = prefix.length();
-		const size_t idEnd = uri.find('/', idStart);
-		const string id = idEnd == string::npos ? uri.substr(idStart) : uri.substr(idStart, idEnd - idStart);
-		const LocoID locoID = Utils::Integer::StringToInteger(id, LocoNone);
-		const string image = manager.GetLocoImage(locoID);
+		// /images/locos/ID/, /images/multipleunits/ID/ or /images/wagons/ID/
+		const size_t typeStart = ImagePrefix.length();
+		const size_t typeEnd = uri.find('/', typeStart);
+		string image;
+		if (typeEnd != string::npos)
+		{
+			const string type = uri.substr(typeStart, typeEnd - typeStart);
+			const size_t idStart = typeEnd + 1;
+			const size_t idEnd = uri.find('/', idStart);
+			const string idText = idEnd == string::npos ? uri.substr(idStart) : uri.substr(idStart, idEnd - idStart);
+			const ObjectID id = Utils::Integer::StringToInteger(idText, ObjectNone);
+			if (type.compare("locos") == 0)
+			{
+				image = manager.GetLocoImage(id);
+			}
+			else if (type.compare("multipleunits") == 0)
+			{
+				image = manager.GetMultipleUnitImage(id);
+			}
+			else if (type.compare("wagons") == 0)
+			{
+				image = manager.GetWagonImage(id);
+			}
+		}
 		if (image.empty())
 		{
 			ResponseHtmlNotFound response(uri);
@@ -2471,7 +2419,7 @@ namespace Server { namespace Web
 		response.AddHeader("Pragma", "no-cache");
 		response.AddHeader("Expires", "Sun, 12 Feb 2016 00:00:00 GMT");
 		response.AddHeader("Content-Length", to_string(image.size()));
-		response.AddHeader("Content-Type", "image/png");
+		response.AddHeader("Content-Type", Utils::Image::ContentType(image));
 		connection->Send(response);
 
 		if (headOnly)
@@ -4670,9 +4618,16 @@ namespace Server { namespace Web
 		HtmlTag container("div");
 		container.AddAttribute("class", "inner_loco");
 		container.AddChildTag(HtmlTag("p").AddId("loconame").AddContent(locoConfig.GetName()));
-		if (!locoConfig.GetImage().empty())
+		if (objectType == ObjectTypeLoco)
 		{
-			container.AddChildTag(HtmlTagImage("/images/locos/" + to_string(objectID) + "/", locoConfig.GetName()));
+			if (!locoConfig.GetImage().empty())
+			{
+				container.AddChildTag(HtmlTagImage("/images/locos/" + to_string(objectID) + "/", locoConfig.GetName()));
+			}
+		}
+		else if (!manager.GetMultipleUnitImage(objectID).empty())
+		{
+			container.AddChildTag(HtmlTagImage("/images/multipleunits/" + to_string(objectID) + "/", locoConfig.GetName()));
 		}
 		unsigned int speed = locoConfig.GetSpeed();
 		map<string, string> buttonArguments;
