@@ -252,6 +252,7 @@ namespace DataModel
 
 		followUpRoute = RouteAuto;
 		state = LocoStateAutomodeGetFirst;
+		standingSince = std::chrono::steady_clock::now();
 		locoThread = std::thread(&DataModel::LocoBase::AutoMode, this);
 
 		return true;
@@ -736,7 +737,8 @@ namespace DataModel
 		vector<Route*> validRoutes;
 		track->GetValidRoutes(logger, this, allowLocoTurn, validRoutes);
 		// a running timetable removes all routes that are not allowed now
-		manager->TimetableFilterRoutes(GetObjectIdentifier(), validRoutes);
+		const bool standing = !routeFirst;
+		manager->TimetableFilterRoutes({ GetObjectIdentifier(), propulsion, trainType, standing, GetStandingSeconds() }, validRoutes);
 		for (auto route : validRoutes)
 		{
 			bool ret = ReserveRoute(track, allowLocoTurn, route);
@@ -755,7 +757,12 @@ namespace DataModel
 		return nullptr;
 	}
 
-	bool LocoBase::IsWaitingForRoute()
+	unsigned int LocoBase::GetStandingSeconds() const
+	{
+		return static_cast<unsigned int>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - standingSince).count());
+	}
+
+	bool LocoBase::IsWaitingForRoute(const unsigned int standingSeconds)
 	{
 		std::unique_lock<std::mutex> guard(stateMutex, std::try_to_lock);
 		return guard.owns_lock()
@@ -766,7 +773,8 @@ namespace DataModel
 			&& journeyStopTrack == TrackNone
 			&& wait == 0
 			&& timeTableQueue.IsEmpty()
-			&& !requestManualMode;
+			&& !requestManualMode
+			&& GetStandingSeconds() >= standingSeconds;
 	}
 
 	LocoBase::StartJourneyResult LocoBase::StartJourney(const Journey& journey, const Journey::After after)
@@ -1264,6 +1272,7 @@ namespace DataModel
 			case LocoStateAutomodeRunning:
 			case LocoStateAutomodeGetSecond:
 				state = LocoStateAutomodeGetFirst;
+				standingSince = std::chrono::steady_clock::now();
 				break;
 
 			case LocoStateStopping:

@@ -709,6 +709,44 @@ namespace Import
 		}
 	}
 
+	bool WinDigipetImport::MatrixRestriction(const unsigned int column, unsigned int& mask, unsigned int& allowed, unsigned int& indistinguishable) const
+	{
+		auto entryType = [this, column](const unsigned int entry)
+		{
+			const string& text = matrixTexts[column * MatrixEntries + entry];
+			return column == 0 ? static_cast<unsigned int>(MatrixTypePropulsion(text)) : static_cast<unsigned int>(MatrixTrainType(text));
+		};
+		allowed = 0;
+		indistinguishable = 0;
+		bool restricted = false;
+		for (unsigned int entry = 0; entry < MatrixEntries; ++entry)
+		{
+			if (mask & (1u << entry))
+			{
+				allowed |= entryType(entry);
+			}
+		}
+		for (unsigned int entry = 0; entry < MatrixEntries; ++entry)
+		{
+			const unsigned int type = entryType(entry); // 0 for an unused entry
+			if (type == 0)
+			{
+				mask &= ~(1u << entry);
+				continue;
+			}
+			if (mask & (1u << entry))
+			{
+				continue;
+			}
+			restricted = true;
+			if (type & allowed)
+			{
+				indistinguishable |= 1u << entry;
+			}
+		}
+		return restricted;
+	}
+
 	string WinDigipetImport::MatrixEntryNames(const unsigned int column, const unsigned int mask) const
 	{
 		string names;
@@ -748,48 +786,29 @@ namespace Import
 		}
 		auto byteAt = [&bytes](const size_t index) { return static_cast<unsigned int>(static_cast<unsigned char>(bytes[index])); };
 		const unsigned int allEntries = (1u << MatrixEntries) - 1;
-		const unsigned int typeMask = (byteAt(0) | (byteAt(1) << 8)) & allEntries;
+		unsigned int typeMask = (byteAt(0) | (byteAt(1) << 8)) & allEntries;
 		const unsigned int trainMask = (byteAt(2) | (byteAt(3) << 8)) & allEntries;
 
-		// vehicle type -> propulsion of the route: the union of the propulsions of the allowed types
-		unsigned int usedTypes = 0;
+		// vehicle type -> propulsion of the route
 		unsigned int allowed = 0;
-		unsigned int forbidden = 0;
-		for (unsigned int entry = 0; entry < MatrixEntries; ++entry)
-		{
-			const Propulsion propulsion = MatrixTypePropulsion(matrixTexts[entry]);
-			if (propulsion == PropulsionUnknown)
-			{
-				continue;
-			}
-			usedTypes |= 1u << entry;
-			if (typeMask & (1u << entry))
-			{
-				allowed |= propulsion;
-			}
-			else
-			{
-				forbidden |= propulsion;
-			}
-		}
-		if ((typeMask & usedTypes) != usedTypes)
+		unsigned int indistinguishable = 0;
+		if (MatrixRestriction(0, typeMask, allowed, indistinguishable))
 		{
 			route.propulsion = static_cast<Propulsion>(allowed);
-			route.matrixNote = "Route " + route.name + ": only vehicle types " + MatrixEntryNames(0, typeMask & usedTypes)
+			route.matrixNote = "Route " + route.name + ": only vehicle types " + MatrixEntryNames(0, typeMask)
 				+ " (NurLokTyp " + hex + "): allowed propulsion " + PropulsionText(route.propulsion);
-			const unsigned int mixed = allowed & forbidden;
-			if (mixed)
+			if (indistinguishable)
 			{
-				unsigned int mixedTypes = 0;
+				unsigned int propulsions = 0;
 				for (unsigned int entry = 0; entry < MatrixEntries; ++entry)
 				{
-					if ((usedTypes & ~typeMask & (1u << entry)) && (MatrixTypePropulsion(matrixTexts[entry]) & mixed))
+					if (indistinguishable & (1u << entry))
 					{
-						mixedTypes |= 1u << entry;
+						propulsions |= MatrixTypePropulsion(matrixTexts[entry]) & allowed;
 					}
 				}
-				route.matrixNote += "; the forbidden types " + MatrixEntryNames(0, mixedTypes)
-					+ " can still use it, RailControl distinguishes only the propulsion (" + PropulsionText(static_cast<Propulsion>(mixed)) + ")";
+				route.matrixNote += "; the forbidden types " + MatrixEntryNames(0, indistinguishable)
+					+ " can still use it, RailControl distinguishes only the propulsion (" + PropulsionText(static_cast<Propulsion>(propulsions)) + ")";
 			}
 			if (allowed == 0)
 			{
@@ -3176,17 +3195,54 @@ namespace Import
 				line.count = static_cast<unsigned short>(std::max(ToInt(flags[3]), 1));
 			}
 
-			line.matrix = options.size() > OptionMatrix && Trim(options[OptionMatrix]) != "NO" && !Trim(options[OptionMatrix]).empty();
+			// "--" is a delay after the arrival
+			const size_t FlagDelay = 6;
+			if (line.flags.find("--") != string::npos && flags.size() > FlagDelay)
+			{
+				line.delay = static_cast<unsigned int>(std::min(std::max(ToInt(flags[FlagDelay]), 0), 9999));
+			}
+
+			line.matrix = options.size() > OptionMatrix ? Trim(options[OptionMatrix]) : "";
+			if (line.matrix == "NO")
+			{
+				line.matrix.clear();
+			}
 			if (options.size() > OptionConditions)
 			{
-				// a group ("G0") with nodes ("N0", "K0") separated by '#'
-				const string& conditions = options[OptionConditions];
-				const vector<string> nodes = Split(conditions, '#');
-				line.conditions = nodes.size() > 1;
-				const string locoNode = "N0" + partSeparator + "G0" + partSeparator + "3/";
-				if (nodes.size() == 2 && nodes[1].compare(0, locoNode.size(), locoNode) == 0)
+				// nodes separated by '#', each "<id>§<parent group>§<data>§", the first one is the root group
+				for (auto& nodeText : Split(options[OptionConditions], '#'))
 				{
-					line.locoName = Trim(Split(nodes[1].substr(locoNode.size()), '/')[0]);
+					vector<string> parts;
+					size_t start = 0;
+					for (size_t end = nodeText.find(partSeparator); end != string::npos; end = nodeText.find(partSeparator, start))
+					{
+						parts.push_back(Trim(nodeText.substr(start, end - start)));
+						start = end + partSeparator.size();
+					}
+					parts.push_back(Trim(nodeText.substr(start)));
+					if (parts.size() > 2 && !parts[0].empty())
+					{
+						line.conditions.push_back({ parts[0], parts[1], parts[2] });
+					}
+				}
+				// a loco condition in the root group with "and" is imported as loco of the entry
+				if (!line.conditions.empty() && line.conditions[0].data == "U")
+				{
+					const string root = line.conditions[0].id;
+					auto isLoco = [&root](const TimetableLine::ConditionNode& node)
+					{
+						return node.id[0] == 'N' && node.parent == root && node.data.compare(0, 2, "3/") == 0;
+					};
+					auto loco = std::find_if(line.conditions.begin(), line.conditions.end(), isLoco);
+					if (loco != line.conditions.end())
+					{
+						line.locoName = Trim(Split(loco->data, '/')[1]);
+						line.conditions.erase(loco);
+					}
+				}
+				if (line.conditions.size() < 2)
+				{
+					line.conditions.clear();
 				}
 			}
 			if (options.size() > OptionStops)
@@ -3219,6 +3275,197 @@ namespace Import
 			lines.push_back(line);
 		}
 		return lines;
+	}
+
+	bool WinDigipetImport::TimetableConditions(const vector<TimetableLine::ConditionNode>& nodes, const TimetableLine::ConditionNode& node, const bool negated,
+		const map<int,set<TrackID>>& tracks, const map<string,DataModel::Feedback*>& feedbacks, ConditionGroups& groups)
+	{
+		using DataModel::Timetable;
+		const size_t maxGroups = 32;
+		auto add = [&groups](const Timetable::ConditionType type, const DataModel::ObjectIdentifier& object, const bool newGroup)
+		{
+			Timetable::Condition condition;
+			condition.type = type;
+			condition.object = object;
+			if (newGroup)
+			{
+				groups.push_back({});
+			}
+			groups.back().push_back(condition);
+		};
+		auto addTracks = [&](const int contact, const Timetable::ConditionType type, const Timetable::ConditionType negatedType)
+		{
+			// a contact may belong to several tracks: a train on one of them, no train on all of them
+			auto contactTracks = tracks.find(contact);
+			if (contactTracks == tracks.end())
+			{
+				return false;
+			}
+			bool first = true;
+			for (auto trackId : contactTracks->second)
+			{
+				add(negated ? negatedType : type, DataModel::ObjectIdentifier(ObjectTypeTrack, trackId), first || negated);
+				first = false;
+			}
+			return true;
+		};
+
+		const vector<string> fields = Split(node.data, '/');
+		switch (node.id[0])
+		{
+			case 'G':
+			{
+				vector<const TimetableLine::ConditionNode*> children;
+				for (auto& child : nodes)
+				{
+					if (child.parent == node.id && child.id != node.id)
+					{
+						children.push_back(&child);
+					}
+				}
+				const bool isNot = node.data == "N";
+				if (children.empty() || (!isNot && node.data != "U" && node.data != "O") || (isNot && children.size() != 1))
+				{
+					return false;
+				}
+				if (isNot)
+				{
+					return TimetableConditions(nodes, *children[0], !negated, tracks, feedbacks, groups);
+				}
+				const bool all = (node.data == "U") != negated;
+				ConditionGroups result;
+				for (size_t child = 0; child < children.size(); ++child)
+				{
+					ConditionGroups childGroups;
+					if (!TimetableConditions(nodes, *children[child], negated, tracks, feedbacks, childGroups))
+					{
+						return false;
+					}
+					if (all || child == 0)
+					{
+						result.insert(result.end(), childGroups.begin(), childGroups.end());
+					}
+					else
+					{
+						// (a and b) or (c and d) = (a or c) and (a or d) and (b or c) and (b or d)
+						ConditionGroups product;
+						for (auto& left : result)
+						{
+							for (auto& right : childGroups)
+							{
+								product.push_back(left);
+								product.back().insert(product.back().end(), right.begin(), right.end());
+							}
+						}
+						result = product;
+					}
+					if (result.size() > maxGroups)
+					{
+						return false;
+					}
+				}
+				groups.insert(groups.end(), result.begin(), result.end());
+				return true;
+			}
+
+			case 'K':
+				// "<loco>/<contact>/0", loco 0 is any train
+				if (fields.size() < 3 || ToInt(fields[0]) != 0 || ToInt(fields[1]) <= 0 || ToInt(fields[2]) != 0)
+				{
+					return false;
+				}
+				return addTracks(ToInt(fields[1]), Timetable::ConditionTrainOnTrack, Timetable::ConditionNoTrainOnTrack);
+
+			case 'f':
+				// "2/1/0//2/071/0/0//0/-1": any route or journey is running to contact 71
+				if (fields.size() != 11 || node.data.compare(0, 9, "2/1/0//2/") != 0 || ToInt(fields[5]) <= 0
+					|| fields[6] != "0" || fields[7] != "0" || !fields[8].empty() || fields[9] != "0" || fields[10] != "-1")
+				{
+					return false;
+				}
+				return addTracks(ToInt(fields[5]), Timetable::ConditionTrainToTrack, Timetable::ConditionNoTrainToTrack);
+
+			case 'R':
+			{
+				// "<contact>/<occupied>/<free>"
+				if (fields.size() < 3 || (fields[1] == "1") == (fields[2] == "1"))
+				{
+					return false;
+				}
+				auto feedback = feedbacks.find("RM " + to_string(ToInt(fields[0])));
+				if (feedback == feedbacks.end())
+				{
+					return false;
+				}
+				const bool occupied = (fields[1] == "1") != negated;
+				add(occupied ? Timetable::ConditionFeedbackOccupied : Timetable::ConditionFeedbackFree,
+					DataModel::ObjectIdentifier(ObjectTypeFeedback, feedback->second->GetID()), true);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	string WinDigipetImport::TimetableConditionsText(const vector<DataModel::Timetable::Condition>& conditions) const
+	{
+		static const char* const names[DataModel::Timetable::ConditionTypes] =
+		{
+			"train on ", "no train on ", "train driving to ", "no train driving to ", "occupied ", "free "
+		};
+		string text;
+		for (auto& condition : conditions)
+		{
+			const ObjectID id = condition.object.GetObjectID();
+			text += (text.empty() ? "" : (condition.orPrevious ? " or " : " and ")) + string(names[condition.type])
+				+ (condition.object.GetObjectType() == ObjectTypeTrack ? manager.GetTrackName(id) : manager.GetFeedbackName(id));
+		}
+		return text;
+	}
+
+	string WinDigipetImport::TimetableMatrix(const string& matrix, DataModel::Timetable::Entry& entry, string& notImported) const
+	{
+		// 4 groups of 4 decimal digits like the vehicle type of a loco, followed by an unknown digit
+		if (matrix.size() < MatrixColumns * 4)
+		{
+			notImported = "unknown format " + matrix;
+			return "";
+		}
+		vector<unsigned int> masks = ParseLokTyp(matrix);
+		const unsigned int allEntries = (1u << MatrixEntries) - 1;
+		string text;
+		string indistinguishableNames;
+		unsigned int allowed = 0;
+		unsigned int indistinguishable = 0;
+		if (MatrixRestriction(0, masks[0], allowed, indistinguishable))
+		{
+			entry.propulsions = static_cast<Propulsion>(allowed);
+			text = "only vehicle types " + MatrixEntryNames(0, masks[0]);
+			if (indistinguishable)
+			{
+				indistinguishableNames = MatrixEntryNames(0, indistinguishable);
+			}
+		}
+		if (MatrixRestriction(1, masks[1], allowed, indistinguishable))
+		{
+			// TrainTypeUnknown allows no train
+			entry.trainTypes = static_cast<TrainType>(allowed);
+			text += (text.empty() ? "" : ", ") + string("only train types ") + MatrixEntryNames(1, masks[1]);
+			if (indistinguishable)
+			{
+				indistinguishableNames += (indistinguishableNames.empty() ? "" : ", ") + MatrixEntryNames(1, indistinguishable);
+			}
+		}
+		if (!indistinguishableNames.empty())
+		{
+			text += "; RailControl can not distinguish the forbidden " + indistinguishableNames + " from allowed types";
+		}
+		if ((masks[2] & allEntries) != allEntries || (masks[3] & allEntries) != allEntries)
+		{
+			notImported = "restriction of length and epoch";
+		}
+		return text;
 	}
 
 	MacroID WinDigipetImport::TimetableMacro(const string& text, Result& result, string& unknown)
@@ -3385,7 +3632,9 @@ namespace Import
 		string missing;
 		string noAutomode;
 		string conditions;
+		string unknownConditions;
 		string matrix;
+		string unknownMatrix;
 		string delays;
 		string profiles;
 		string stopConditions;
@@ -3396,6 +3645,20 @@ namespace Import
 		string unknownMacros;
 		string unknownLocos;
 		string locoEntries;
+
+		const map<string,DataModel::Feedback*> feedbacks = manager.FeedbackListByName();
+		map<int,set<TrackID>> contactTracks;
+		for (auto& imported : importedRoutes)
+		{
+			for (auto& part : imported.second)
+			{
+				auto route = routeList.find(part.first);
+				if (route != routeList.end() && route->second->GetToTrack() != TrackNone)
+				{
+					contactTracks[part.second].insert(route->second->GetToTrack());
+				}
+			}
+		}
 
 		vector<DataModel::Timetable::Entry> entries;
 		for (auto lines : files)
@@ -3438,6 +3701,45 @@ namespace Import
 						continue;
 					}
 					add(locoEntries, lineText + " (" + line.locoName + (locoName == line.locoName ? "" : " = " + locoName) + ")");
+				}
+
+				entry.delay = static_cast<unsigned short>(line.delay);
+				if (line.delay > 0)
+				{
+					add(delays, lineText + " (" + to_string(line.delay) + " s)");
+				}
+				if (!line.matrix.empty())
+				{
+					string notImported;
+					const string text = TimetableMatrix(line.matrix, entry, notImported);
+					if (!text.empty())
+					{
+						add(matrix, lineText + " (" + text + ")");
+					}
+					if (!notImported.empty())
+					{
+						add(unknownMatrix, lineText + " (" + notImported + ")");
+					}
+				}
+				if (!line.conditions.empty())
+				{
+					ConditionGroups groups;
+					if (TimetableConditions(line.conditions, line.conditions[0], false, contactTracks, feedbacks, groups))
+					{
+						for (auto& group : groups)
+						{
+							for (size_t condition = 0; condition < group.size(); ++condition)
+							{
+								entry.conditions.push_back(group[condition]);
+								entry.conditions.back().orPrevious = condition > 0;
+							}
+						}
+						add(conditions, lineText + " (" + TimetableConditionsText(entry.conditions) + ")");
+					}
+					else
+					{
+						add(unknownConditions, lineText);
+					}
 				}
 
 				vector<DataModel::Timetable::Entry> lineEntries;
@@ -3496,11 +3798,13 @@ namespace Import
 						DataModel::Timetable::Entry partEntry = entry;
 						if (!lineEntries.empty())
 						{
-							// only the first part of a split route has a start time
+							// only the first part of a split route has a start time, a delay and conditions
 							partEntry.timed = false;
 							partEntry.minute = 0;
 							partEntry.interval = 0;
 							partEntry.count = 1;
+							partEntry.delay = 0;
+							partEntry.conditions.clear();
 						}
 						partEntry.action = DataModel::ObjectIdentifier(ObjectTypeRoute, route->second->GetID());
 						destinationContact = part.second;
@@ -3539,24 +3843,9 @@ namespace Import
 				}
 				importedLines.push_back({ &line, entries.size() - 1, destinationContact });
 
-				if (line.conditions)
-				{
-					if (line.locoName.empty())
-					{
-						add(conditions, lineText);
-					}
-				}
 				if (line.stopConditions && line.locoName.empty())
 				{
 					add(stopConditions, lineText);
-				}
-				if (line.matrix)
-				{
-					add(matrix, lineText);
-				}
-				if (line.flags.find("--") != string::npos)
-				{
-					add(delays, lineText);
 				}
 				if (!line.profile.empty() && line.profile.compare(0, 2, "1 ") != 0)
 				{
@@ -3649,10 +3938,12 @@ namespace Import
 		++result.timetablesCreated;
 		report(result.checks, "routes without automode are not used", noAutomode);
 		report(result.checks, "entries for one loco only", locoEntries);
-		report(result.checks, "conditions are not imported", conditions);
+		report(result.checks, "conditions, the meaning is derived from the project data (\"or\" is evaluated before \"and\")", conditions);
+		report(result.messages, "conditions not imported, the entries are used without them", unknownConditions);
 		report(result.checks, "conditions of stops are not imported", stopConditions);
-		report(result.checks, "the vehicle matrix is not imported", matrix);
-		report(result.checks, "start delays are not imported", delays);
+		report(result.checks, "vehicle matrix", matrix);
+		report(result.messages, "vehicle matrix not completely imported", unknownMatrix);
+		report(result.checks, "waiting time after the arrival on the start track", delays);
 		report(result.checks, "the entries use the basic driving profile", profiles);
 		report(result.checks, "follow-ups without an imported entry", unknownFollowUps);
 		report(result.checks, "the stops of the journey are kept, they differ from the timetable at", differentStops);

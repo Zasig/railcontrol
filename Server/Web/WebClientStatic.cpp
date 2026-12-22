@@ -35,6 +35,7 @@ along with RailControl; see the file LICENCE. If not see
 using namespace DataModel;
 using LayoutRotation = DataModel::LayoutItem::LayoutRotation;
 using std::map;
+using std::pair;
 using std::string;
 using std::to_string;
 using std::vector;
@@ -434,6 +435,57 @@ namespace Server { namespace Web
 			button.AddClass("hidden");
 		}
 		return button;
+	}
+
+	vector<pair<Propulsion,Languages::TextSelector>> WebClientStatic::PropulsionOptions()
+	{
+		return
+		{
+			{ PropulsionAll, Languages::TextPropulsionAll },
+			{ PropulsionSteam, Languages::TextPropulsionSteam },
+			{ PropulsionDiesel, Languages::TextPropulsionDiesel },
+			{ PropulsionGas, Languages::TextPropulsionGas },
+			{ PropulsionElectric, Languages::TextPropulsionElectric },
+			{ PropulsionHydrogen, Languages::TextPropulsionHydrogen },
+			{ PropulsionAccu, Languages::TextPropulsionAccu },
+			{ PropulsionOther, Languages::TextPropulsionOther }
+		};
+	}
+
+	vector<pair<TrainType,Languages::TextSelector>> WebClientStatic::TrainTypeOptions()
+	{
+		return
+		{
+			{ TrainTypeAll, Languages::TextTrainTypeAll },
+			{ TrainTypePassenger, Languages::TextTrainTypePassenger },
+			{ TrainTypeInternationalHighSpeed, Languages::TextTrainTypeInternationalHighSpeed },
+			{ TrainTypeNationalHighSpeed, Languages::TextTrainTypeNationalHighSpeed },
+			{ TrainTypeInternationalLongDistance, Languages::TextTrainTypeInternationalLongDistance },
+			{ TrainTypeNationalLongDistance, Languages::TextTrainTypeNationalLongDistance },
+			{ TrainTypeInternationalNight, Languages::TextTrainTypeInternationalNight },
+			{ TrainTypeNationalNight, Languages::TextTrainTypeNationalNight },
+			{ TrainTypeLongDistanceFastLocal, Languages::TextTrainTypeLongDistanceFastLocal },
+			{ TrainTypeFastLocal, Languages::TextTrainTypeFastLocal },
+			{ TrainTypeLocal, Languages::TextTrainTypeLocal },
+			{ TrainTypeSuburban, Languages::TextTrainTypeSuburban },
+			{ TrainTypeUnderground, Languages::TextTrainTypeUnderground },
+			{ TrainTypeHistoric, Languages::TextTrainTypeHistoric },
+			{ TrainTypeExtra, Languages::TextTrainTypeExtra },
+			{ TrainTypePassengerWithCargo, Languages::TextTrainTypePassengerWithCargo },
+			{ TrainTypeCargo, Languages::TextTrainTypeCargo },
+			{ TrainTypeCargoLongDistance, Languages::TextTrainTypeCargoLongDistance },
+			{ TrainTypeCargoLocal, Languages::TextTrainTypeCargoLocal },
+			{ TrainTypeCargoBlock, Languages::TextTrainTypeCargoBlock },
+			{ TrainTypeCargoTractor, Languages::TextTrainTypeCargoTractor },
+			{ TrainTypeCargoExpress, Languages::TextTrainTypeCargoExpress },
+			{ TrainTypeCargoWithPassenger, Languages::TextTrainTypeCargoWithPassenger },
+			{ TrainTypeRescue, Languages::TextTrainTypeRescue },
+			{ TrainTypeConstruction, Languages::TextTrainTypeConstruction },
+			{ TrainTypeEmpty, Languages::TextTrainTypeEmpty },
+			{ TrainTypeLoco, Languages::TextTrainTypeLoco },
+			{ TrainTypeCleaning, Languages::TextTrainTypeCleaning },
+			{ TrainTypeOther, Languages::TextTrainTypeOther }
+		};
 	}
 
 	HtmlTag WebClientStatic::HtmlTagSelectPropulsion(const Propulsion propulsion)

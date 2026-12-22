@@ -44,6 +44,31 @@ namespace DataModel
 			static const unsigned char DefaultFactor = 10;
 			static const unsigned short DefaultStartMinute = 6 * 60;
 
+			enum ConditionType : unsigned char
+			{
+				ConditionTrainOnTrack = 0,
+				ConditionNoTrainOnTrack,
+				ConditionTrainToTrack, // a train is driving to the track
+				ConditionNoTrainToTrack,
+				ConditionFeedbackOccupied,
+				ConditionFeedbackFree,
+				ConditionTypes // number of types
+			};
+
+			// Conditions connected with "or" belong together, all these groups have to be fulfilled:
+			// "a or b and c or d" is "(a or b) and (c or d)"
+			struct Condition
+			{
+				bool orPrevious = false; // connected with the previous condition by "or"
+				ConditionType type = ConditionTrainOnTrack;
+				ObjectIdentifier object; // track or feedback
+
+				static ObjectType GetObjectTypeOf(const ConditionType type)
+				{
+					return type == ConditionFeedbackOccupied || type == ConditionFeedbackFree ? ObjectTypeFeedback : ObjectTypeTrack;
+				}
+			};
+
 			struct Entry
 			{
 				unsigned short number = 0; // unique within the timetable, used by followUps
@@ -56,12 +81,20 @@ namespace DataModel
 				unsigned short count = 1; // number of occurrences
 				Pause stop = 0; // stop in seconds at the destination of a route
 				std::vector<unsigned short> followUps; // after this entry the loco only uses these entries, empty for all
+				unsigned short delay = 0; // the loco has to stand at least these seconds before it starts
+				Propulsion propulsions = PropulsionAll; // allowed propulsions
+				TrainType trainTypes = TrainTypeAll; // allowed train types
+				std::vector<Condition> conditions; // the entry is only used if the conditions are fulfilled
 
 				// the occurrences may continue after midnight, the weekday is the day of the first occurrence
 				bool IsDueAt(const unsigned char weekday, const unsigned short minuteOfDay) const;
 				bool MatchesLoco(const ObjectIdentifier& locoIdentifier) const
 				{
 					return loco.GetObjectType() == ObjectTypeNone || loco == locoIdentifier;
+				}
+				bool MatchesTrain(const Propulsion propulsion, const TrainType trainType) const
+				{
+					return (propulsions & propulsion) == propulsion && (trainTypes == TrainTypeAll || (trainTypes & trainType) != 0);
 				}
 			};
 
@@ -124,6 +157,10 @@ namespace DataModel
 			// entries separated by '/', fields by ','
 			static std::string EntriesToString(const std::vector<Entry>& entries);
 			static std::vector<Entry> EntriesFromString(const std::string& text);
+
+			// "0:track33|0:track39&5:feedback70", '|' is "or", '&' is "and"
+			static std::string ConditionsToString(const std::vector<Condition>& conditions);
+			static std::vector<Condition> ConditionsFromString(const std::string& text);
 
 			// "05:30"
 			static std::string TimeToString(const unsigned short minute);

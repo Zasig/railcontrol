@@ -654,7 +654,7 @@ namespace Server { namespace Web
 				{
 					profile.HandleRowAdd(arguments);
 				}
-				else if (relationType.compare("ttentry") == 0)
+				else if (relationType.compare("ttentry") == 0 || relationType.compare(0, 6, "ttcond") == 0)
 				{
 					timetable.HandleRowAdd(arguments);
 				}

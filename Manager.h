@@ -591,6 +591,9 @@ class Manager
 
 		DataModel::Route* GetFirstRouteFromOrToTrack(const TrackID trackID) const;
 
+		// a train is driving to the track: a route to the track is reserved or locked
+		bool TrackIsDestination(const TrackID trackID) const;
+
 		inline bool HasRouteFromOrToTrack(const  TrackID trackID) const
 		{
 			return (GetFirstRouteFromOrToTrack(trackID) != nullptr);
@@ -815,7 +818,7 @@ class Manager
 		void TimetablePublishStatus(const DataModel::TimetableRunner::Status& status);
 
 		// called by the locos in automode
-		void TimetableFilterRoutes(const DataModel::ObjectIdentifier& locoBaseIdentifier, std::vector<DataModel::Route*>& routes) const;
+		void TimetableFilterRoutes(const DataModel::TimetableRunner::Train& train, std::vector<DataModel::Route*>& routes);
 		Pause TimetableRouteReserved(const DataModel::ObjectIdentifier& locoBaseIdentifier, const RouteID routeID);
 
 		// wagon
@@ -896,7 +899,7 @@ class Manager
 		bool LocoBaseIsInManualMode(const DataModel::ObjectIdentifier& locoBaseIdentifier) const;
 
 		// the loco is in automode and has no route, journey or stop time
-		bool LocoBaseIsWaiting(const DataModel::ObjectIdentifier& locoBaseIdentifier) const;
+		bool LocoBaseIsWaiting(const DataModel::ObjectIdentifier& locoBaseIdentifier, const unsigned int standingSeconds = 0) const;
 
 		bool LocoBaseStartAll();
 

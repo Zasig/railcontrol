@@ -587,6 +587,17 @@ input {
 	width: 100px;
 }
 
+.timetable_conditions {
+	clear: both;
+	margin: 5px 0;
+}
+
+.timetable_conditions + .wide_button {
+	padding: 0 10px;
+	white-space: nowrap;
+	width: auto;
+}
+
 .timetable_state {
 	position: absolute;
 	right: 20px;

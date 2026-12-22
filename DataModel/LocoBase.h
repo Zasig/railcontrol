@@ -20,6 +20,7 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <string>
@@ -162,8 +163,8 @@ namespace DataModel
 			StartJourneyResult StartJourney(const Journey& journey, const Journey::After after);
 
 			// the loco is in automode and stands without a route, a journey, a stop time or a request to stop
-			// never blocks, false if the automode is working at the moment
-			bool IsWaitingForRoute();
+			// for at least this time, never blocks, false if the automode is working at the moment
+			bool IsWaitingForRoute(const unsigned int standingSeconds = 0);
 
 			inline JourneyID GetJourney() const
 			{
@@ -473,6 +474,8 @@ namespace DataModel
 
 			void ReleaseRouteAndTrack();
 
+			unsigned int GetStandingSeconds() const;
+
 			static inline void ReleaseRouteAndTrackStatic(LocoBase* locoBase)
 			{
 				Utils::Utils::SetThreadName("ReleaseRouteAndTrackStatic");
@@ -516,6 +519,7 @@ namespace DataModel
 			volatile FeedbackID feedbackIdOver;
 			Utils::ThreadSafeQueue<FeedbackID> feedbackIdsReached;
 			Pause wait;
+			std::chrono::steady_clock::time_point standingSince; // arrival or start of the automode
 			Utils::ThreadSafeQueue<TimeTableEntry> timeTableQueue;
 			RouteID followUpRoute;
 			std::string matchKey;

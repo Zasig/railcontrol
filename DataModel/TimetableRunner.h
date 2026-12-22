@@ -60,6 +60,16 @@ namespace DataModel
 				unsigned short minute = 0;
 			};
 
+			// train that looks for a route
+			struct Train
+			{
+				ObjectIdentifier identifier;
+				Propulsion propulsion;
+				TrainType trainType;
+				bool standing; // false if the train is still driving to the start of the route
+				unsigned int standingSeconds;
+			};
+
 			TimetableRunner() = delete;
 			TimetableRunner(const TimetableRunner&) = delete;
 			TimetableRunner& operator=(const TimetableRunner&) = delete;
@@ -68,6 +78,7 @@ namespace DataModel
 			:	manager(manager),
 				logger(logger),
 				stopRequested(false),
+				starts(0),
 				factor(Timetable::DefaultFactor)
 			{
 			}
@@ -84,9 +95,9 @@ namespace DataModel
 			Status GetStatus() const;
 
 			// removes the routes that are not allowed now, routes with a reached start time are the first ones
-			void FilterRoutes(const ObjectIdentifier& loco, std::vector<Route*>& routes) const;
+			void FilterRoutes(const Train& train, std::vector<Route*>& routes);
 
-			// the loco has reserved the route, returns the stop at the destination in seconds
+			// the loco has reserved one of the routes of the last call of FilterRoutes, returns the stop at the destination in seconds
 			Pause RouteReserved(const ObjectIdentifier& loco, const RouteID routeID);
 
 		private:
@@ -102,6 +113,9 @@ namespace DataModel
 			void StartLocos();
 			void ExecuteEntries();
 			void Publish() const;
+			// checks tracks and feedbacks, must not be called with locked mutex
+			bool ConditionsFulfilled(const std::vector<Timetable::Condition>& conditions) const;
+			bool ConditionFulfilled(const Timetable::Condition& condition) const;
 			// the loco may use the entry: follow-ups of its last entry, start time
 			bool IsAllowed(const RunningEntry& entry, const ObjectIdentifier& loco) const;
 			void Consume(RunningEntry& entry, const ObjectIdentifier& loco);
@@ -112,10 +126,12 @@ namespace DataModel
 			std::condition_variable condition;
 			std::thread thread;
 			bool stopRequested;
+			unsigned int starts; // number of started timetables
 			Status status;
 			unsigned int factor; // model minutes per real minute
 			// the vector is only changed while no thread is running, the flag due is protected by the mutex
 			std::vector<RunningEntry> entries;
 			std::map<std::string,std::vector<unsigned short>> followUps; // loco -> allowed entries
+			std::map<std::string,std::map<RouteID,size_t>> offeredRoutes; // loco -> routes of the last search with the index of the entry
 	};
 } // namespace DataModel

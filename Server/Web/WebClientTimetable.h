@@ -22,6 +22,7 @@ along with RailControl; see the file LICENCE. If not see
 
 #include <map>
 #include <string>
+#include <vector>
 
 #include "DataModel/ObjectIdentifier.h"
 #include "DataModel/Timetable.h"
@@ -54,7 +55,7 @@ namespace Server { namespace Web
 			void HandleTimetableAskStart(const std::map<std::string,std::string>& arguments);
 			void HandleTimetableStart(const std::map<std::string,std::string>& arguments);
 			void HandleTimetableStop();
-			// adds an entry row (type ttentry) to the edit form
+			// adds an entry row (type ttentry) or a condition row (type ttcond<number of the entry>) to the edit form
 			void HandleRowAdd(const std::map<std::string,std::string>& arguments);
 
 			// timetable, weekday and time for the display, empty if no timetable is running
@@ -65,10 +66,19 @@ namespace Server { namespace Web
 
 			ObjectOptions ActionOptions() const;
 			ObjectOptions LocoOptions() const;
+			ObjectOptions ConditionObjectOptions() const;
 			static HtmlTag HtmlTagField(const Languages::TextSelector label, const HtmlTag& field);
 			static HtmlTag HtmlTagEntry(const DataModel::Timetable::Entry& entry,
 				const ObjectOptions& actionOptions,
-				const ObjectOptions& locoOptions);
+				const ObjectOptions& locoOptions,
+				const ObjectOptions& conditionObjectOptions);
+			static HtmlTag HtmlTagCondition(const std::string& prefix,
+				const DataModel::Timetable::Condition& condition,
+				const ObjectOptions& conditionObjectOptions);
+			// false if an object does not match its condition
+			static bool ConditionsFromArguments(const std::map<std::string,std::string>& arguments,
+				const unsigned int entryNumber,
+				std::vector<DataModel::Timetable::Condition>& conditions);
 			static const char* WeekdayName(const unsigned char weekday);
 			static std::string WeekdaysText(const unsigned char weekdays);
 

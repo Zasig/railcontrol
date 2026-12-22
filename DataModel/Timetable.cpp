@@ -88,6 +88,13 @@ namespace DataModel
 			{
 				return true;
 			}
+			for (auto& condition : entry.conditions)
+			{
+				if (condition.object == identifier)
+				{
+					return true;
+				}
+			}
 		}
 		return false;
 	}
@@ -106,7 +113,11 @@ namespace DataModel
 				+ "," + to_string(entry.interval)
 				+ "," + to_string(entry.count)
 				+ "," + to_string(entry.stop)
-				+ "," + (entry.followUps.empty() ? string("-") : FollowUpsToString(entry.followUps));
+				+ "," + (entry.followUps.empty() ? string("-") : FollowUpsToString(entry.followUps))
+				+ "," + to_string(entry.delay)
+				+ "," + to_string(entry.propulsions)
+				+ "," + to_string(entry.trainTypes)
+				+ "," + (entry.conditions.empty() ? string("-") : ConditionsToString(entry.conditions));
 		}
 		return text;
 	}
@@ -138,9 +149,55 @@ namespace DataModel
 			entry.count = static_cast<unsigned short>(Utils::Integer::StringToInteger(fields[6], 1));
 			entry.stop = static_cast<Pause>(Utils::Integer::StringToInteger(fields[7], 0));
 			entry.followUps = FollowUpsFromString(fields[8]);
+			if (fields.size() >= 13)
+			{
+				entry.delay = static_cast<unsigned short>(Utils::Integer::StringToInteger(fields[9], 0));
+				entry.propulsions = static_cast<Propulsion>(Utils::Integer::StringToInteger(fields[10], PropulsionAll));
+				entry.trainTypes = static_cast<TrainType>(Utils::Integer::StringToInteger(fields[11], TrainTypeAll));
+				entry.conditions = ConditionsFromString(fields[12]);
+			}
 			entries.push_back(entry);
 		}
 		return entries;
+	}
+
+	std::string Timetable::ConditionsToString(const vector<Condition>& conditions)
+	{
+		string text;
+		for (auto& condition : conditions)
+		{
+			text += (text.empty() ? "" : (condition.orPrevious ? "|" : "&"))
+				+ to_string(condition.type) + ":" + string(condition.object);
+		}
+		return text;
+	}
+
+	vector<Timetable::Condition> Timetable::ConditionsFromString(const std::string& text)
+	{
+		vector<Condition> conditions;
+		bool orPrevious = false;
+		size_t start = 0;
+		while (start < text.size())
+		{
+			const size_t end = std::min(text.find_first_of("&|", start), text.size());
+			const string conditionText = text.substr(start, end - start);
+			const size_t colon = conditionText.find(':');
+			if (colon != string::npos)
+			{
+				Condition condition;
+				condition.orPrevious = orPrevious && !conditions.empty();
+				const int type = Utils::Integer::StringToInteger(conditionText.substr(0, colon), ConditionTypes);
+				condition.object = ObjectIdentifier(conditionText.substr(colon + 1));
+				if (type >= 0 && type < ConditionTypes)
+				{
+					condition.type = static_cast<ConditionType>(type);
+					conditions.push_back(condition);
+				}
+			}
+			orPrevious = end < text.size() && text[end] == '|';
+			start = end + 1;
+		}
+		return conditions;
 	}
 
 	std::string Timetable::TimeToString(const unsigned short minute)

@@ -3218,6 +3218,11 @@ const map<string,FeedbackID> Manager::FeedbacksOfTrack(const TrackID trackID) co
 bool Manager::FeedbackDelete(const FeedbackID feedbackID,
 	string& result)
 {
+	if (IsUsedByTimetable(ObjectIdentifier(ObjectTypeFeedback, feedbackID), result))
+	{
+		return false;
+	}
+
 	// Wait until a running debounce pass has finished, the feedback could be in its snapshot.
 	// Has to be locked before feedbackMutex (same lock order as in DebounceWorker).
 	std::lock_guard<std::mutex> debounceGuard(feedbackDebounceMutex);
@@ -3527,6 +3532,11 @@ void Manager::TrackSaveAndPublishSettings(const Track* const track)
 bool Manager::TrackDelete(const TrackID trackID,
 	string& result)
 {
+	if (IsUsedByTimetable(ObjectIdentifier(ObjectTypeTrack, trackID), result))
+	{
+		return false;
+	}
+
 	Track* track = nullptr;
 	{
 		std::lock_guard<std::mutex> guard(trackMutex);
@@ -4237,6 +4247,19 @@ Route* Manager::GetFirstRouteFromOrToTrack(const TrackID trackID) const
 		}
 	}
 	return nullptr;
+}
+
+bool Manager::TrackIsDestination(const TrackID trackID) const
+{
+	std::lock_guard<std::mutex> guard(routeMutex);
+	for (auto& route : routes)
+	{
+		if (route.second->GetToTrack() == trackID && route.second->GetLockState() != LockableItem::LockStateFree)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 Layer* Manager::GetLayer(const LayerID layerID) const
@@ -5881,9 +5904,9 @@ void Manager::TimetablePublishStatus(const TimetableRunner::Status& status)
 	}
 }
 
-void Manager::TimetableFilterRoutes(const ObjectIdentifier& locoBaseIdentifier, vector<Route*>& routes) const
+void Manager::TimetableFilterRoutes(const TimetableRunner::Train& train, vector<Route*>& routes)
 {
-	timetableRunner->FilterRoutes(locoBaseIdentifier, routes);
+	timetableRunner->FilterRoutes(train, routes);
 }
 
 Pause Manager::TimetableRouteReserved(const ObjectIdentifier& locoBaseIdentifier, const RouteID routeID)
@@ -5931,6 +5954,14 @@ bool Manager::IsUsedByTimetable(const ObjectIdentifier& identifier, string& resu
 			name = macro ? macro->GetName() : "";
 			break;
 		}
+
+		case ObjectTypeTrack:
+			name = GetTrackName(id);
+			break;
+
+		case ObjectTypeFeedback:
+			name = GetFeedbackName(id);
+			break;
 
 		default:
 			name = GetLocoBaseName(identifier);
@@ -6543,14 +6574,14 @@ bool Manager::LocoBaseIsInManualMode(const ObjectIdentifier& locoBaseIdentifier)
 	return locoBase && locoBase->IsInManualMode();
 }
 
-bool Manager::LocoBaseIsWaiting(const ObjectIdentifier& locoBaseIdentifier) const
+bool Manager::LocoBaseIsWaiting(const ObjectIdentifier& locoBaseIdentifier, const unsigned int standingSeconds) const
 {
 	const bool isLoco = locoBaseIdentifier.GetObjectType() == ObjectTypeLoco;
 	std::lock_guard<std::mutex> guard(isLoco ? locoMutex : multipleUnitMutex);
 	LocoBase* locoBase = isLoco
 		? static_cast<LocoBase*>(GetLocoInternal(locoBaseIdentifier.GetObjectID()))
 		: static_cast<LocoBase*>(GetMultipleUnitInternal(locoBaseIdentifier.GetObjectID()));
-	return locoBase && locoBase->IsWaitingForRoute();
+	return locoBase && locoBase->IsWaitingForRoute(standingSeconds);
 }
 
 bool Manager::LocoBaseStartAll()

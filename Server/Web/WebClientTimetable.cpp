@@ -24,6 +24,7 @@ along with RailControl; see the file LICENCE. If not see
 #include <vector>
 
 #include "DataModel/Timetable.h"
+#include "Utils/Integer.h"
 #include "Utils/Utils.h"
 #include "Server/Web/HtmlTag.h"
 #include "Server/Web/HtmlTagButton.h"
@@ -37,6 +38,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagInputText.h"
 #include "Server/Web/HtmlTagInputTextWithLabel.h"
 #include "Server/Web/HtmlTagSelect.h"
+#include "Server/Web/HtmlTagSelectMultiple.h"
 #include "Server/Web/HtmlTagSelectWithLabel.h"
 #include "Server/Web/WebClient.h"
 #include "Server/Web/WebClientStatic.h"
@@ -142,6 +144,22 @@ namespace Server { namespace Web
 		return options;
 	}
 
+	WebClientTimetable::ObjectOptions WebClientTimetable::ConditionObjectOptions() const
+	{
+		ObjectOptions options;
+		options["-"] = ObjectIdentifier();
+		// tracks and feedbacks may have the same name
+		for (auto& track : manager.TrackListByName())
+		{
+			options[string(Languages::GetText(Languages::TextTrack)) + ": " + track.first] = ObjectIdentifier(ObjectTypeTrack, track.second->GetID());
+		}
+		for (auto& feedback : manager.FeedbackListByName())
+		{
+			options[string(Languages::GetText(Languages::TextFeedback)) + ": " + feedback.first] = ObjectIdentifier(ObjectTypeFeedback, feedback.second->GetID());
+		}
+		return options;
+	}
+
 	HtmlTag WebClientTimetable::HtmlTagField(const Languages::TextSelector label, const HtmlTag& field)
 	{
 		HtmlTag content("div");
@@ -153,7 +171,8 @@ namespace Server { namespace Web
 
 	HtmlTag WebClientTimetable::HtmlTagEntry(const Timetable::Entry& entry,
 		const ObjectOptions& actionOptions,
-		const ObjectOptions& locoOptions)
+		const ObjectOptions& locoOptions,
+		const ObjectOptions& conditionObjectOptions)
 	{
 		const string prefix = "ttentry_" + to_string(entry.number);
 		const string name = "relation_" + prefix;
@@ -183,18 +202,116 @@ namespace Server { namespace Web
 		content.AddChildTag(HtmlTagField(Languages::TextTimetableCount, HtmlTagInputInteger(prefix + "_count", entry.count, 1, 9999)));
 		content.AddChildTag(HtmlTagField(Languages::TextStopTime, HtmlTagInputInteger(prefix + "_stop", entry.stop, 0, 255)));
 		content.AddChildTag(HtmlTagField(Languages::TextTimetableFollowUps, HtmlTagInputText(prefix + "_followups", Timetable::FollowUpsToString(entry.followUps))));
+		content.AddChildTag(HtmlTagField(Languages::TextTimetableDelay, HtmlTagInputInteger(prefix + "_delay", entry.delay, 0, 9999)));
+		content.AddChildTag(HtmlTagField(Languages::TextAllowedPropulsions, HtmlTagSelectMultiple(prefix + "_propulsion", WebClientStatic::PropulsionOptions(), entry.propulsions)));
+		content.AddChildTag(HtmlTagField(Languages::TextAllowedTrainTypes, HtmlTagSelectMultiple(prefix + "_traintype", WebClientStatic::TrainTypeOptions(), entry.trainTypes)));
+
+		const string conditionType = "ttcond" + to_string(entry.number);
+		HtmlTag conditionsDiv("div");
+		conditionsDiv.AddId("relation" + conditionType);
+		conditionsDiv.AddClass("timetable_conditions");
+		conditionsDiv.AddChildTag(HtmlTag("div").AddContent(Languages::TextTimetableConditions));
+		unsigned int conditionNumber = 1;
+		for (auto& condition : entry.conditions)
+		{
+			conditionsDiv.AddChildTag(HtmlTagCondition(conditionType + "_" + to_string(conditionNumber), condition, conditionObjectOptions));
+			++conditionNumber;
+		}
+		const string conditionCounter = to_string(conditionNumber);
+		conditionsDiv.AddChildTag(HtmlTagInputHidden("relationcounter" + conditionType, conditionCounter));
+		conditionsDiv.AddChildTag(HtmlTag("div").AddId("new_" + conditionType + "_priority_" + conditionCounter));
+		content.AddChildTag(conditionsDiv);
+		HtmlTagButton conditionButton(Languages::TextTimetableNewCondition, "newrelation" + conditionType);
+		conditionButton.AddAttribute("onclick", "addRelation('" + conditionType + "');return false;");
+		conditionButton.AddClass("wide_button");
+		content.AddChildTag(conditionButton);
+		content.AddChildTag(deleteButton);
+		return content;
+	}
+
+	HtmlTag WebClientTimetable::HtmlTagCondition(const string& prefix,
+		const Timetable::Condition& condition,
+		const ObjectOptions& conditionObjectOptions)
+	{
+		map<int,Languages::TextSelector> joinOptions;
+		joinOptions[0] = Languages::TextTimetableAnd;
+		joinOptions[1] = Languages::TextTimetableOr;
+		map<int,Languages::TextSelector> typeOptions;
+		typeOptions[Timetable::ConditionTrainOnTrack] = Languages::TextTimetableConditionTrainOnTrack;
+		typeOptions[Timetable::ConditionNoTrainOnTrack] = Languages::TextTimetableConditionNoTrainOnTrack;
+		typeOptions[Timetable::ConditionTrainToTrack] = Languages::TextTimetableConditionTrainToTrack;
+		typeOptions[Timetable::ConditionNoTrainToTrack] = Languages::TextTimetableConditionNoTrainToTrack;
+		typeOptions[Timetable::ConditionFeedbackOccupied] = Languages::TextTimetableConditionFeedbackOccupied;
+		typeOptions[Timetable::ConditionFeedbackFree] = Languages::TextTimetableConditionFeedbackFree;
+
+		const string name = "relation_" + prefix;
+		HtmlTagButton deleteButton(Languages::TextDelete, "delete_" + name);
+		deleteButton.AddAttribute("onclick", "deleteElement('" + name + "');return false;");
+		deleteButton.AddClass("wide_button");
+
+		HtmlTag content("div");
+		content.AddId(name);
+		content.AddChildTag(HtmlTagSelect(prefix + "_join", joinOptions, condition.orPrevious ? 1 : 0).AddClass("select_relation_state"));
+		content.AddChildTag(HtmlTagSelect(prefix + "_type", typeOptions, static_cast<int>(condition.type)).AddClass("select_relation_id"));
+		content.AddChildTag(HtmlTagSelect(prefix + "_object", conditionObjectOptions, condition.object).AddClass("select_relation_id"));
 		content.AddChildTag(deleteButton);
 		return content;
 	}
 
 	void WebClientTimetable::HandleRowAdd(const map<string, string>& arguments)
 	{
-		Timetable::Entry entry;
-		entry.number = static_cast<unsigned short>(Utils::Utils::GetIntegerMapEntry(arguments, "priority", 1));
+		const string type = Utils::Utils::GetStringMapEntry(arguments, "type");
+		const unsigned short priority = static_cast<unsigned short>(Utils::Utils::GetIntegerMapEntry(arguments, "priority", 1));
 		HtmlTag container;
-		container.AddChildTag(HtmlTagEntry(entry, ActionOptions(), LocoOptions()));
+		if (type.compare(0, 6, "ttcond") == 0)
+		{
+			// the type is used as element name in the reply
+			const string conditionType = "ttcond" + to_string(Utils::Integer::StringToInteger(type.substr(6), 0));
+			container.AddChildTag(HtmlTagCondition(conditionType + "_" + to_string(priority), Timetable::Condition(), ConditionObjectOptions()));
+			container.AddChildTag(HtmlTag("div").AddId("new_" + conditionType + "_priority_" + to_string(priority + 1)));
+			client.ReplyHtmlWithHeader(container);
+			return;
+		}
+		Timetable::Entry entry;
+		entry.number = priority;
+		container.AddChildTag(HtmlTagEntry(entry, ActionOptions(), LocoOptions(), ConditionObjectOptions()));
 		container.AddChildTag(HtmlTag("div").AddId("new_ttentry_priority_" + to_string(entry.number + 1)));
 		client.ReplyHtmlWithHeader(container);
+	}
+
+	bool WebClientTimetable::ConditionsFromArguments(const map<string, string>& arguments,
+		const unsigned int entryNumber,
+		vector<Timetable::Condition>& conditions)
+	{
+		const string conditionType = "ttcond" + to_string(entryNumber);
+		const unsigned int counter = Utils::Utils::GetIntegerMapEntry(arguments, "relationcounter" + conditionType, 0);
+		// an empty first condition of a group must not connect the next one with the previous group
+		bool orPrevious = true;
+		for (unsigned int number = 1; number < counter; ++number)
+		{
+			const string prefix = conditionType + "_" + to_string(number);
+			const int type = Utils::Utils::GetIntegerMapEntry(arguments, prefix + "_type", -1);
+			if (type < 0 || type >= Timetable::ConditionTypes)
+			{
+				continue;
+			}
+			orPrevious &= Utils::Utils::GetIntegerMapEntry(arguments, prefix + "_join", 0) == 1;
+			Timetable::Condition condition;
+			condition.type = static_cast<Timetable::ConditionType>(type);
+			condition.object = ObjectIdentifier(Utils::Utils::GetStringMapEntry(arguments, prefix + "_object"));
+			if (condition.object.GetObjectID() == ObjectNone)
+			{
+				continue;
+			}
+			if (condition.object.GetObjectType() != Timetable::Condition::GetObjectTypeOf(condition.type))
+			{
+				return false;
+			}
+			condition.orPrevious = orPrevious && !conditions.empty();
+			conditions.push_back(condition);
+			orPrevious = true;
+		}
+		return true;
 	}
 
 	void WebClientTimetable::HandleTimetableEdit(const map<string, string>& arguments)
@@ -235,12 +352,13 @@ namespace Server { namespace Web
 
 		const ObjectOptions actionOptions = ActionOptions();
 		const ObjectOptions locoOptions = LocoOptions();
+		const ObjectOptions conditionObjectOptions = ConditionObjectOptions();
 		HtmlTag entriesDiv("div");
 		entriesDiv.AddId("relationttentry");
 		unsigned int nextNumber = 1;
 		for (auto& entry : entries)
 		{
-			entriesDiv.AddChildTag(HtmlTagEntry(entry, actionOptions, locoOptions));
+			entriesDiv.AddChildTag(HtmlTagEntry(entry, actionOptions, locoOptions, conditionObjectOptions));
 			nextNumber = std::max(nextNumber, entry.number + 1u);
 		}
 		const string counter = to_string(nextNumber);
@@ -316,6 +434,22 @@ namespace Server { namespace Web
 			entry.count = static_cast<unsigned short>(Utils::Utils::GetIntegerMapEntry(arguments, prefix + "_count", 1));
 			entry.stop = static_cast<Pause>(Utils::Utils::GetIntegerMapEntry(arguments, prefix + "_stop", 0) & 0xFF);
 			entry.followUps = Timetable::FollowUpsFromString(Utils::Utils::GetStringMapEntry(arguments, prefix + "_followups"));
+			entry.delay = static_cast<unsigned short>(Utils::Utils::GetIntegerMapEntry(arguments, prefix + "_delay", 0));
+			entry.propulsions = static_cast<Propulsion>(Utils::Utils::GetIntegerMapEntry(arguments, prefix + "_propulsion", PropulsionAll));
+			if (entry.propulsions == PropulsionUnknown)
+			{
+				entry.propulsions = PropulsionAll;
+			}
+			entry.trainTypes = static_cast<TrainType>(Utils::Utils::GetIntegerMapEntry(arguments, prefix + "_traintype", TrainTypeAll));
+			if (entry.trainTypes == TrainTypeUnknown)
+			{
+				entry.trainTypes = TrainTypeAll;
+			}
+			if (!ConditionsFromArguments(arguments, number, entry.conditions))
+			{
+				client.ReplyResponse(WebClient::ResponseError, Languages::TextTimetableConditionInvalid, number);
+				return;
+			}
 			entries.push_back(entry);
 		}
 

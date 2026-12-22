@@ -31,6 +31,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/LayoutItem.h"
 #include "DataModel/LocoFunctions.h"
 #include "DataModel/Relation.h"
+#include "DataModel/Timetable.h"
 #include "DataModel/Track.h"
 
 class Manager;
@@ -207,8 +208,16 @@ namespace Import
 				std::string profile;
 				std::string macro;
 				std::string locoName; // condition that allows only this loco
-				bool conditions = false;
-				bool matrix = false;
+				// tree of the conditions, the first node is the root group
+				struct ConditionNode
+				{
+					std::string id; // "G0" group, "K0" loco on contact, "f0" route or journey, "R0" feedback contact
+					std::string parent;
+					std::string data; // of a group "O" (or), "U" (and), "N" (not)
+				};
+				std::vector<ConditionNode> conditions;
+				std::string matrix; // empty for no restriction
+				unsigned int delay = 0; // seconds after the arrival at the start contact
 				bool stopConditions = false;
 				std::map<int,Pause> stops; // contact -> stop in seconds
 				std::vector<int> followUps; // line IDs
@@ -220,6 +229,10 @@ namespace Import
 			// vehicle matrix of a route (field NurLokTyp, "NO" or 6 raw bytes): sets the propulsion of the route,
 			// reports restrictions that can not be imported
 			void ParseRouteMatrix(const std::string& nurLokTyp, RouteData& route, Result& result) const;
+			// Union of the RailControl types of the allowed entries of a matrix column with vehicle types or train types.
+			// indistinguishable: forbidden entries with an allowed RailControl type. Removes unused entries from the mask.
+			// False if all used entries are allowed.
+			bool MatrixRestriction(const unsigned int column, unsigned int& mask, unsigned int& allowed, unsigned int& indistinguishable) const;
 			// names of the set entries of a matrix column
 			std::string MatrixEntryNames(const unsigned int column, const unsigned int mask) const;
 
@@ -256,6 +269,14 @@ namespace Import
 			static std::vector<TimetableLine> ParseTimetable(const std::string& text);
 			// creates one timetable from the lines of one or more files
 			bool ImportTimetable(const std::string& name, const std::vector<const std::vector<TimetableLine>*>& files, Result& result);
+			// groups of conditions, all groups have to be fulfilled, a group is fulfilled by one of its conditions
+			typedef std::vector<std::vector<DataModel::Timetable::Condition>> ConditionGroups;
+			// converts a node with its children, false if RailControl has no equivalent
+			static bool TimetableConditions(const std::vector<TimetableLine::ConditionNode>& nodes, const TimetableLine::ConditionNode& node, const bool negated,
+				const std::map<int,std::set<TrackID>>& tracks, const std::map<std::string,DataModel::Feedback*>& feedbacks, ConditionGroups& groups);
+			std::string TimetableConditionsText(const std::vector<DataModel::Timetable::Condition>& conditions) const;
+			// allowed propulsions and train types of the vehicle matrix, returns a text for the report
+			std::string TimetableMatrix(const std::string& matrix, DataModel::Timetable::Entry& entry, std::string& notImported) const;
 			// macro that switches the accessories of a timetable line
 			MacroID TimetableMacro(const std::string& text, Result& result, std::string& unknown);
 			// adds the stops of a timetable line to the journey

@@ -23,6 +23,7 @@ along with RailControl; see the file LICENCE. If not see
 //#include <deque>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Server/Web/HtmlTag.h"
@@ -122,6 +123,9 @@ namespace Server { namespace Web
 				const bool selected = false,
 				const bool hidden = false);
 
+			// options for a multiple selection, the first one selects all
+			static std::vector<std::pair<Propulsion,Languages::TextSelector>> PropulsionOptions();
+			static std::vector<std::pair<TrainType,Languages::TextSelector>> TrainTypeOptions();
 			static HtmlTag HtmlTagSelectPropulsion(const Propulsion propulsion);
 			static HtmlTag HtmlTagSelectTrainType(const TrainType trainType);
 			static HtmlTag HtmlTagTabFunctions(const DataModel::LocoFunctionEntry* locoFunctions);

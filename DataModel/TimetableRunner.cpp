@@ -21,6 +21,7 @@ along with RailControl; see the file LICENCE. If not see
 #include <algorithm>
 #include <chrono>
 
+#include "DataModel/Feedback.h"
 #include "DataModel/Journey.h"
 #include "DataModel/Route.h"
 #include "DataModel/TimetableRunner.h"
@@ -29,6 +30,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Manager.h"
 #include "Utils/Utils.h"
 
+using std::map;
 using std::string;
 using std::vector;
 
@@ -74,6 +76,8 @@ namespace DataModel
 		}
 		entries = newEntries;
 		followUps.clear();
+		offeredRoutes.clear();
+		++starts;
 		stopRequested = false;
 		this->factor = factor < 1 ? 1 : std::min(factor, static_cast<unsigned int>(Timetable::MaxFactor));
 		status.state = StateRunning;
@@ -145,59 +149,143 @@ namespace DataModel
 		followUps[string(loco)] = runningEntry.entry.followUps;
 	}
 
-	void TimetableRunner::FilterRoutes(const ObjectIdentifier& loco, vector<Route*>& routes) const
+	bool TimetableRunner::ConditionFulfilled(const Timetable::Condition& condition) const
 	{
-		std::lock_guard<std::mutex> guard(mutex);
-		if (status.state == StateStopped)
+		const ObjectID objectID = condition.object.GetObjectID();
+		switch (condition.type)
 		{
+			case Timetable::ConditionTrainOnTrack:
+			case Timetable::ConditionNoTrainOnTrack:
+			{
+				// a track is already assigned to the train while the train is driving to it
+				const Track* track = manager.GetTrack(objectID);
+				const bool trainOnTrack = track && track->GetLocoBase().GetObjectID() != ObjectNone && !manager.TrackIsDestination(objectID);
+				return trainOnTrack == (condition.type == Timetable::ConditionTrainOnTrack);
+			}
+
+			case Timetable::ConditionTrainToTrack:
+			case Timetable::ConditionNoTrainToTrack:
+				return manager.TrackIsDestination(objectID) == (condition.type == Timetable::ConditionTrainToTrack);
+
+			case Timetable::ConditionFeedbackOccupied:
+			case Timetable::ConditionFeedbackFree:
+			{
+				const Feedback* feedback = manager.GetFeedback(objectID);
+				const bool occupied = feedback && feedback->GetState() == Feedback::FeedbackStateOccupied;
+				return occupied == (condition.type == Timetable::ConditionFeedbackOccupied);
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	bool TimetableRunner::ConditionsFulfilled(const vector<Timetable::Condition>& conditions) const
+	{
+		bool fulfilled = true;
+		for (auto& condition : conditions)
+		{
+			if (!condition.orPrevious && !fulfilled)
+			{
+				// no condition of the previous group is fulfilled
+				return false;
+			}
+			fulfilled = (condition.orPrevious && fulfilled) || ConditionFulfilled(condition);
+		}
+		return fulfilled;
+	}
+
+	void TimetableRunner::FilterRoutes(const Train& train, vector<Route*>& routes)
+	{
+		struct Candidate
+		{
+			size_t index;
+			vector<Timetable::Condition> conditions;
+			bool fulfilled;
+		};
+		vector<Candidate> candidates;
+		unsigned int candidateStarts = 0;
+		{
+			std::lock_guard<std::mutex> guard(mutex);
+			if (status.state == StateStopped)
+			{
+				return;
+			}
+			candidateStarts = starts;
+			offeredRoutes.erase(train.identifier);
+			for (size_t index = 0; index < entries.size(); ++index)
+			{
+				const Timetable::Entry& entry = entries[index].entry;
+				if (entry.action.GetObjectType() == ObjectTypeRoute
+					&& entry.MatchesTrain(train.propulsion, train.trainType)
+					&& (entry.delay == 0 || (train.standing && train.standingSeconds >= entry.delay))
+					&& IsAllowed(entries[index], train.identifier))
+				{
+					candidates.push_back({ index, entry.conditions, false });
+				}
+			}
+		}
+
+		for (auto& candidate : candidates)
+		{
+			candidate.fulfilled = ConditionsFulfilled(candidate.conditions);
+		}
+
+		std::lock_guard<std::mutex> guard(mutex);
+		if (status.state == StateStopped || starts != candidateStarts)
+		{
+			// the timetable has been stopped or changed in the meantime, the train tries again
+			routes.clear();
 			return;
 		}
+		map<RouteID,size_t> offered;
 		vector<Route*> dueRoutes;
 		vector<Route*> allowedRoutes;
 		for (auto route : routes)
 		{
-			const ObjectIdentifier routeIdentifier(ObjectTypeRoute, route->GetID());
-			bool due = false;
-			bool allowed = false;
-			for (auto& entry : entries)
+			const RouteID routeID = route->GetID();
+			for (auto& candidate : candidates)
 			{
-				if (entry.entry.action == routeIdentifier && IsAllowed(entry, loco))
+				const RunningEntry& entry = entries[candidate.index];
+				if (!candidate.fulfilled || entry.entry.action.GetObjectID() != routeID || (entry.entry.timed && !entry.due))
 				{
-					allowed = true;
-					due |= entry.due;
+					continue;
+				}
+				auto previous = offered.find(routeID);
+				if (previous == offered.end() || (entry.due && !entries[previous->second].due))
+				{
+					offered[routeID] = candidate.index;
 				}
 			}
-			if (allowed)
+			auto entry = offered.find(routeID);
+			if (entry != offered.end())
 			{
-				(due ? dueRoutes : allowedRoutes).push_back(route);
+				(entries[entry->second].due ? dueRoutes : allowedRoutes).push_back(route);
 			}
 		}
 		routes = dueRoutes;
 		routes.insert(routes.end(), allowedRoutes.begin(), allowedRoutes.end());
+		offeredRoutes[train.identifier] = offered;
 	}
 
 	Pause TimetableRunner::RouteReserved(const ObjectIdentifier& loco, const RouteID routeID)
 	{
 		std::lock_guard<std::mutex> guard(mutex);
-		if (status.state == StateStopped)
+		// the conditions are not checked again, the reserved route may have changed them
+		auto offered = offeredRoutes.find(loco);
+		if (status.state == StateStopped || offered == offeredRoutes.end())
 		{
 			return 0;
 		}
-		const ObjectIdentifier routeIdentifier(ObjectTypeRoute, routeID);
-		RunningEntry* used = nullptr;
-		for (auto& entry : entries)
-		{
-			if (entry.entry.action == routeIdentifier && IsAllowed(entry, loco) && (!used || (entry.due && !used->due)))
-			{
-				used = &entry;
-			}
-		}
-		if (!used)
+		auto offeredRoute = offered->second.find(routeID);
+		if (offeredRoute == offered->second.end())
 		{
 			return 0;
 		}
-		Consume(*used, loco);
-		return used->entry.stop;
+		RunningEntry& used = entries[offeredRoute->second];
+		offeredRoutes.erase(offered);
+		Consume(used, loco);
+		return used.entry.stop;
 	}
 
 	void TimetableRunner::MarkDueEntries()
@@ -219,7 +307,12 @@ namespace DataModel
 				continue;
 			}
 			const ObjectIdentifier loco = track->GetLocoBase();
-			if (loco.GetObjectID() != ObjectNone && entry.entry.MatchesLoco(loco) && manager.LocoBaseIsInManualMode(loco))
+			if (loco.GetObjectID() == ObjectNone || !entry.entry.MatchesLoco(loco) || !manager.LocoBaseIsInManualMode(loco))
+			{
+				continue;
+			}
+			const LocoConfig config = manager.GetLocoBase(loco);
+			if (entry.entry.MatchesTrain(config.GetPropulsion(), config.GetTrainType()))
 			{
 				manager.LocoBaseStart(loco);
 			}
@@ -239,6 +332,13 @@ namespace DataModel
 					{
 						continue;
 					}
+				}
+				if (!ConditionsFulfilled(entry.entry.conditions))
+				{
+					continue;
+				}
+				{
+					std::lock_guard<std::mutex> guard(mutex);
 					entry.due = false;
 				}
 				manager.MacroExecute(action.GetObjectID());
@@ -266,8 +366,14 @@ namespace DataModel
 					continue;
 				}
 			}
+			const LocoConfig config = manager.GetLocoBase(loco);
+			if (!entry.entry.MatchesTrain(config.GetPropulsion(), config.GetTrainType())
+				|| !ConditionsFulfilled(entry.entry.conditions))
+			{
+				continue;
+			}
 			string result;
-			if (!manager.LocoBaseIsWaiting(loco)
+			if (!manager.LocoBaseIsWaiting(loco, entry.entry.delay)
 				|| !manager.LocoBaseStartJourney(entry.startTrack, action.GetObjectID(), Journey::AfterAutomode, result))
 			{
 				continue;
