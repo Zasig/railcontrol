@@ -31,3 +31,14 @@ cs2tcpserver = false
 # This is the old implementation and is usually not used anymore by Maerklin.
 cs2udpserver = false
 
+
+# To turn on the CS2 CAN gateway set this to "true".
+# It forwards the raw Maerklin CAN bus of the hardware (e.g. CC-Schnitte) like the
+# CAN2LAN interface of a CS2: TCP port 15731, UDP from clients to port 15731,
+# UDP to the clients on port 15730. Used by firmware updaters and the mDecoderTool.
+# It replaces cs2tcpserver and cs2udpserver (same ports).
+cs2gateway = false
+
+# Optional broadcast address for UDP frames of the CS2 CAN gateway (e.g. 192.168.1.255).
+# Without it, UDP frames go only to clients that have sent within the last 10 minutes.
+cs2gatewaybroadcast =

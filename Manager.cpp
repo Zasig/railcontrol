@@ -38,6 +38,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Utils/Integer.h"
 #include "Utils/Sound.h"
 #include "Utils/Utils.h"
+#include "Server/CS2/CS2Gateway.h"
 #include "Server/CS2/CS2Server.h"
 #include "Server/Web/WebServer.h"
 #include "Server/Z21/Z21Server.h"
@@ -122,7 +123,13 @@ Manager::Manager(Config& config)
 	const bool cs2server = config.getBoolValue("cs2server", false);
 	const bool cs2tcpserver = config.getBoolValue("cs2tcpserver", cs2server);
 	const bool cs2udpserver = config.getBoolValue("cs2udpserver", cs2server);
-	if (cs2tcpserver || cs2udpserver)
+	// The CS2 CAN gateway uses the same ports as the CS2 server and replaces it
+	if (config.getBoolValue("cs2gateway", false))
+	{
+		controls[ControlIdCS2Server] = new Server::CS2::CS2Gateway(config.getStringValue("cs2gatewaybroadcast", ""));
+		serverEnabled = true;
+	}
+	else if (cs2tcpserver || cs2udpserver)
 	{
 		controls[ControlIdCS2Server] = new Server::CS2::CS2Server(*this, cs2tcpserver, cs2udpserver);
 		serverEnabled = true;

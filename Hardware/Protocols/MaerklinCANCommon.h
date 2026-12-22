@@ -121,6 +121,9 @@ namespace Hardware { namespace Protocols
 
 			void Parse(const unsigned char* buffer);
 
+			// parses a frame without forwarding it to the CS2 gateway
+			void ParseFrame(const unsigned char* buffer);
+
 			void RequestLoks();
 
 			// MS2 (software >= 3) loco import: the MS2 sends its loco list ("lokliste")
@@ -496,7 +499,12 @@ namespace Hardware { namespace Protocols
 			{
 				logger->HexOut(buffer, 5 + ParseLength(buffer));
 				Send(buffer);
+				FrameSentToBus(buffer);
 			}
+
+			// forwards frames sent by RailControl to the CS2 gateway
+			void FrameSentToBus(const unsigned char* buffer);
+
 			virtual void Send(const unsigned char* buffer) = 0;
 
 			CanUid uid;

@@ -24,6 +24,7 @@ along with RailControl; see the file LICENCE. If not see
 #include <sstream>
 
 #include "DataModel/LocoConfig.h"
+#include "Hardware/Protocols/MaerklinCANBridge.h"
 #include "Hardware/Protocols/MaerklinCANCommon.h"
 #include "Hardware/ZLib.h"
 
@@ -36,6 +37,23 @@ namespace Hardware { namespace Protocols
 	void MaerklinCANCommon::Init()
 	{
 		run = true;
+		// The CS2 server clients are MaerklinCANCommon as well, only real hardware is a CAN bus
+		if (controlID != ControlIdCS2Server)
+		{
+			// Frames of a network client go to the bus and are seen by RailControl like
+			// every other frame on the bus (e.g. a ping is answered like a CS2 does).
+			// They are not echoed back to the network.
+			MaerklinCANBridge::RegisterBus(this,
+				[this](const unsigned char* buffer)
+				{
+					logger->HexOut(buffer, 5 + ParseLength(buffer));
+					Send(buffer);
+				},
+				[this](const unsigned char* buffer)
+				{
+					ParseFrame(buffer);
+				});
+		}
 		receiverThread = std::thread(&MaerklinCANCommon::ReceiverInternal, this);
 		pingThread = std::thread(&MaerklinCANCommon::PingSender, this);
 	}
@@ -52,6 +70,7 @@ namespace Hardware { namespace Protocols
 
 	void MaerklinCANCommon::Stop()
 	{
+		MaerklinCANBridge::UnregisterBus(this);
 		run = false;
 		if (receiverThread.joinable())
 		{
@@ -93,6 +112,12 @@ namespace Hardware { namespace Protocols
 		bool verifySent = false;
 		while (run && (!hasCs2Main || isCs2MainEmulation))
 		{
+			if (MaerklinCANBridge::IsRailControlQuiet())
+			{
+				// a firmware updater owns the bus
+				Utils::Utils::SleepForSeconds(1);
+				continue;
+			}
 			SendBootloaderCan();
 			Utils::Utils::SleepForMilliseconds(100);
 			SendPing();
@@ -824,7 +849,18 @@ namespace Hardware { namespace Protocols
 		SendInternal(buffer);
 	}
 
+	void MaerklinCANCommon::FrameSentToBus(const unsigned char* buffer)
+	{
+		MaerklinCANBridge::FrameOnBus(this, buffer, false);
+	}
+
 	void MaerklinCANCommon::Parse(const unsigned char* buffer)
+	{
+		MaerklinCANBridge::FrameOnBus(this, buffer, true);
+		ParseFrame(buffer);
+	}
+
+	void MaerklinCANCommon::ParseFrame(const unsigned char* buffer)
 	{
 		CanResponse response = ParseResponse(buffer);
 		CanCommand command = ParseCommand(buffer);
@@ -1336,6 +1372,12 @@ namespace Hardware { namespace Protocols
 		const unsigned char majorVersion = buffer[9];
 		const unsigned char minorVersion = buffer[10];
 		logger->Debug(Languages::TextBootloaderCanUpdateRequest, DeviceTypeAsString(deviceType), hash, deviceId, majorVersion, minorVersion);
+
+		if (MaerklinCANBridge::IsRailControlQuiet())
+		{
+			// a firmware updater answers the bootloader itself
+			return;
+		}
 
 		// answer with the same UID is required to satisfy the bootloader
 		unsigned char sendBuffer[CANCommandBufferLength];

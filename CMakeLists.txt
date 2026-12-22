@@ -165,6 +165,8 @@ Hardware/Protocols/LocoNet.cpp
 Hardware/Protocols/LocoNet.h
 Hardware/Protocols/LocoNetLocoCache.h
 Hardware/Protocols/MaerklinCAN.h
+Hardware/Protocols/MaerklinCANBridge.cpp
+Hardware/Protocols/MaerklinCANBridge.h
 Hardware/Protocols/MaerklinCANCommon.cpp
 Hardware/Protocols/MaerklinCANCommon.h
 Hardware/Protocols/P50x.cpp
@@ -220,6 +222,8 @@ RailControl.cpp
 RailControl.h
 Server/CS2/CS2Client.cpp
 Server/CS2/CS2Client.h
+Server/CS2/CS2Gateway.cpp
+Server/CS2/CS2Gateway.h
 Server/CS2/CS2Server.cpp
 Server/CS2/CS2Server.h
 Server/Web/HtmlTag.cpp
