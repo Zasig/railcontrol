@@ -54,6 +54,14 @@ namespace Server { namespace Web
 						none,
 						several);
 				}
+				// an option that covers the complete selection, e.g. "all", describes it better than "several"
+				for (auto& option : options)
+				{
+					if (option.first == defaultValue)
+					{
+						value = Languages::GetText(option.second);
+					}
+				}
 				childTags[0].AddAttribute("value", key);
 				if (value.size() == 0)
 				{

@@ -74,10 +74,15 @@ function selectMultipleValue(changedKey, elementId, none, several)
 	}
 
 	var optionsCount = 0;
+	var completeValue = null;
 	for (var i = 0; i < dropdownElements.length; ++i)
 	{
 		var element = dropdownElements[i];
 		var attributes = element.attributes;
+		if (key == attributes.key.value)
+		{
+			completeValue = element.textContent;
+		}
 		if ((key & attributes.key.value) == attributes.key.value)
 		{
 			element.classList.add('selected_option');
@@ -107,12 +112,15 @@ function selectMultipleValue(changedKey, elementId, none, several)
 			break;
 
 		default:
-			textElement.value = several;
+			textElement.value = completeValue === null ? several : completeValue;
 			break;
 	}
 
 	keyElement.value = key;
-	keyElement.onchange();
+	if (keyElement.onchange)
+	{
+		keyElement.onchange();
+	}
 }
 
 window.addEventListener('click', function(event) {
