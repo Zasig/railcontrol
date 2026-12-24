@@ -21,7 +21,10 @@ along with RailControl; see the file LICENCE. If not see
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
+#include <map>
+#include <set>
 
 #include "Hardware/HardwareInterface.h"
 #include "Hardware/HardwareParams.h"
@@ -149,6 +152,7 @@ namespace Hardware
 					OPC_SW_STATE       = 0xBC,
 					OPC_SW_ACK         = 0xBD,
 					OPC_LOCO_ADR       = 0xBF,
+					OPC_LISSY_UPDATE   = 0xE4, // Uhlenbrock LISSY, not documented by Digitrax
 					OPC_PEER_XFER      = 0xE5, // Intellibox-II see below
 					OPC_SL_RD_DATA     = 0xE7,
 					OPC_IMM_PACKET     = 0xED, // Intellibox-II see below
@@ -247,6 +251,13 @@ namespace Hardware
 
 				void ParseSensorData(const unsigned char* data);
 
+				// Uhlenbrock LISSY receiver: loco address, category and direction of a passing loco, block occupation.
+				// Byte layout as decoded by JMRI (LocoNetMessageInterpret.interpretOpcLissyUpdate).
+				void ParseLissy(const unsigned char* data);
+
+				// feedback state changed: the loco address that a LISSY receiver reported shortly before is passed with it
+				void FeedbackChanged(const FeedbackPin pin, const DataModel::Feedback::FeedbackState state);
+
 				void Send2ByteCommand(const unsigned char data0);
 
 				void Send4ByteCommand(const unsigned char data0,
@@ -320,6 +331,11 @@ namespace Hardware
 				std::thread receiverThread;
 
 				LocoNetLocoCache locoCache;
+
+				// only used by the receiver thread
+				static const unsigned int LissyValidSeconds = 10; // a LISSY report is assigned to an occupancy message up to 10 s later
+				std::set<FeedbackPin> occupiedPins;
+				std::map<FeedbackPin,std::pair<Address,std::chrono::steady_clock::time_point>> lissyLocos; // last loco reported by a LISSY receiver
 
 				Utils::ThreadSafeQueue<SendingQueueEntry> sendingQueue;
 				SendingQueueEntry entryToVerify;

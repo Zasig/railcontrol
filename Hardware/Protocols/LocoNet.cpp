@@ -703,6 +703,10 @@ namespace Hardware
 					return;
 				}
 
+				case OPC_LISSY_UPDATE: // 0xE4
+					ParseLissy(data);
+					return;
+
 				case OPC_PEER_XFER: // 0xE5
 					// Peer Xfer is not parsed
 					return;
@@ -1040,11 +1044,99 @@ namespace Hardware
 			}
 			const FeedbackPin pin = (((static_cast<FeedbackPin>(data[2]) >> 5) & 0x0001)
 				| ((static_cast<FeedbackPin>(data[1]) <<1) & 0x00FE)
-				| ((static_cast<FeedbackPin>(data[2]) << 8) & 0x7F))
+				| ((static_cast<FeedbackPin>(data[2]) & 0x0F) << 8))
 				+ 1; // LocoNet is 0-based, RailControl is 1-based
 			DataModel::Feedback::FeedbackState state = static_cast<DataModel::Feedback::FeedbackState>((data[2] >> 4) & 0x01);
 			logger->Info(Languages::TextFeedbackChange, pin & 0x000F, pin >> 4, Languages::GetText(state ? Languages::TextOn : Languages::TextOff));
-			manager->FeedbackState(controlID, pin, state);
+			FeedbackChanged(pin, state);
+		}
+
+		void LocoNet::FeedbackChanged(const FeedbackPin pin, const DataModel::Feedback::FeedbackState state)
+		{
+			if (state == DataModel::Feedback::FeedbackStateFree)
+			{
+				occupiedPins.erase(pin);
+				manager->FeedbackState(controlID, pin, state);
+				return;
+			}
+
+			occupiedPins.insert(pin);
+			Address locoAddress = AddressNone;
+			auto lissy = lissyLocos.find(pin);
+			if (lissy != lissyLocos.end())
+			{
+				// The LISSY receiver has the same address as the feedback.
+				// Its report may arrive shortly before the occupancy of the track.
+				if (std::chrono::steady_clock::now() - lissy->second.second < std::chrono::seconds(LissyValidSeconds))
+				{
+					locoAddress = lissy->second.first;
+				}
+				lissyLocos.erase(lissy);
+			}
+			manager->FeedbackState(controlID, pin, state, locoAddress);
+		}
+
+		void LocoNet::ParseLissy(const unsigned char* data)
+		{
+			if (data[1] != 0x08)
+			{
+				// 0x0A: special message, 0x0C/0x0E: RFID readers, not used by the Intellibox
+				return;
+			}
+			// receiver address: 7 bits in byte 4, the higher bits in the lower bits of byte 3
+			const FeedbackPin pin = static_cast<FeedbackPin>(data[4] & 0x7F) | (static_cast<FeedbackPin>(data[3] & 0x1F) << 7);
+			if (pin == 0)
+			{
+				return;
+			}
+
+			if (data[3] & 0x40)
+			{
+				// loco passes the receiver
+				const Address locoAddress = static_cast<Address>(data[6] & 0x7F) | (static_cast<Address>(data[5] & 0x7F) << 7);
+				const unsigned int category = data[2] + 1;
+				const bool south = (data[3] & 0x20) != 0;
+				logger->Info(Languages::TextLissyLocoDetected, pin, locoAddress, category,
+					Languages::GetText(south ? Languages::TextLissyDirectionSouth : Languages::TextLissyDirectionNorth));
+				if (locoAddress == AddressNone)
+				{
+					return;
+				}
+				if (occupiedPins.count(pin))
+				{
+					// track already occupied: tell RailControl which loco it is
+					manager->FeedbackState(controlID, pin, DataModel::Feedback::FeedbackStateOccupied, locoAddress);
+					return;
+				}
+				// occupancy not (yet) reported: remember the loco for the occupancy message and
+				// report a short pulse, so a LISSY receiver works like a contact even without track occupancy detection
+				lissyLocos[pin] = std::make_pair(locoAddress, std::chrono::steady_clock::now());
+				manager->FeedbackState(controlID, pin, DataModel::Feedback::FeedbackStateOccupied, locoAddress);
+				manager->FeedbackState(controlID, pin, DataModel::Feedback::FeedbackStateFree);
+				return;
+			}
+
+			switch (data[2])
+			{
+				case 0x00:
+				{
+					const unsigned int speed = static_cast<unsigned int>(data[6] & 0x7F) | (static_cast<unsigned int>(data[5] & 0x7F) << 7);
+					logger->Info(Languages::TextLissySpeed, pin, speed);
+					return;
+				}
+
+				case 0x01:
+				{
+					// block status of a LISSY receiver configured as occupancy detector
+					const DataModel::Feedback::FeedbackState state = static_cast<DataModel::Feedback::FeedbackState>(data[6] & 0x01);
+					logger->Info(Languages::TextFeedbackChange, pin & 0x000F, pin >> 4, Languages::GetText(state ? Languages::TextOn : Languages::TextOff));
+					FeedbackChanged(pin, state);
+					return;
+				}
+
+				default:
+					return;
+			}
 		}
 
 		void LocoNet::Send2ByteCommand(const unsigned char data)

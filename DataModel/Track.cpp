@@ -352,6 +352,7 @@ namespace DataModel
 		const DataModel::Feedback::FeedbackState newTrackState,
 		const Address newLocoAddress)
 	{
+		ObjectIdentifier detectedLocoBase;
 		{
 			std::lock_guard<std::mutex> Guard(updateMutex);
 			const DataModel::Feedback::FeedbackState oldTrackState = this->trackState;
@@ -362,12 +363,21 @@ namespace DataModel
 			{
 				return false;
 			}
+			if ((newLocoAddress != AddressNone) && !oldLocoBaseDelayed.IsSet() && locoBaseDelayed.IsSet() && !GetLocoBase().IsSet())
+			{
+				// a loco has been detected (RailCom, LISSY) on a track without a loco
+				detectedLocoBase = locoBaseDelayed;
+			}
 			if ((oldTrackState == newTrackState) && (oldBlocked == blocked) && (oldLocoBaseDelayed == locoBaseDelayed))
 			{
 				return true;
 			}
 		}
 		PublishState();
+		if (detectedLocoBase.IsSet())
+		{
+			manager->LocoBaseDetectedOnTrack(detectedLocoBase, GetID());
+		}
 		return true;
 	}
 

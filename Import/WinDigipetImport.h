@@ -286,6 +286,14 @@ namespace Import
 			void ChooseFeedbackTracks(Result& result);
 			void ImportTracks(Result& result);
 			void CreateTrack(const PlannedTrack& track, Result& result);
+			// all contacts of the project, not only those drawn in the track plan -> where they are used,
+			// needs the plan entries, blocks, routes, driving profiles and LISSY reports
+			std::map<int,std::set<std::string>> ProjectContacts(const ZipArchive& zip, const std::vector<PlanEntry>& entries) const;
+			// LISSY (MARCo) receivers that reported vehicles in the logbooks of Win-Digipet, the receiver number is its feedback contact
+			void LoadLissyReports(const ZipArchive& zip, Result& result);
+			// blocks (Zugnummernfelder, start and destination of routes, LISSY receivers) without a track in the plan:
+			// a track with the feedback on an own layer, so that RailControl knows where a reported loco is
+			void CreateUnplacedBlocks(const std::map<int,std::set<std::string>>& contacts, Result& result);
 			void LoadRoutes(const ZipArchive& zip, Result& result);
 			void ImportRoutes(Result& result);
 			// Win-Digipet driving profiles (Fahrprofile), the basic profile of a route sets the speeds and feedbacks of the route
@@ -414,6 +422,7 @@ namespace Import
 			std::vector<RouteData> routes;
 			std::vector<std::string> matrixTexts; // MatrixColumns * MatrixEntries texts of the vehicle matrix
 			std::map<int,Block> blocks; // contact -> block settings
+			std::map<int,std::set<Address>> lissyReports; // LISSY receiver (contact) -> loco addresses reported in the logbooks
 			std::map<int,std::string> feedbackTracks; // contact drawn on several tracks -> the track linked to its feedback
 			std::multimap<std::pair<CellPosition,unsigned int>,CellPosition> jumps; // cell and side it is left through -> cell where the track continues
 			// Win-Digipet route ID -> names and destination contacts of the RailControl routes (a split route has two)

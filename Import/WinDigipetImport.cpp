@@ -383,6 +383,7 @@ namespace Import
 			LoadBlocks(zip, result);
 			LoadJumps(zip, result);
 		}
+		LoadLissyReports(zip, result);
 		if (options.locos)
 		{
 			ImportLocos(zip, options, result);
@@ -407,6 +408,7 @@ namespace Import
 		sharedContactTracks.clear();
 		jumps.clear();
 		blocks.clear();
+		lissyReports.clear();
 		wdpProfiles.clear();
 		routeStartContacts.clear();
 		tractionNames.clear();
@@ -1570,19 +1572,68 @@ namespace Import
 			}
 		}
 
-		if (options.feedbacks)
+		if (options.routes)
 		{
-			set<int> contacts;
-			for (auto& entry : entries)
+			// before the feedbacks: contacts of routes and driving profiles become feedbacks too
+			LoadRoutes(zip, result);
+			LoadProfiles(zip, result);
+		}
+
+		const map<int,set<string>> contacts = ProjectContacts(zip, entries);
+		{
+			// loco addresses reported by LISSY that no loco has: the LISSY transmitter of the vehicle has another address
+			map<Address,string> unknownAddresses;
+			for (auto& reader : lissyReports)
 			{
-				if (entry.contact > 0)
+				for (Address address : reader.second)
 				{
-					contacts.insert(entry.contact);
+					if (manager.GetLocoByDccAddress(address).IsSet())
+					{
+						continue;
+					}
+					string& readers = unknownAddresses[address];
+					readers += (readers.empty() ? "RM " : ", RM ") + to_string(reader.first);
 				}
 			}
-			const map<string,DataModel::FeedbackConfig> existing = manager.FeedbackConfigByName();
-			for (int contact : contacts)
+			string text;
+			for (auto& address : unknownAddresses)
 			{
+				text += (text.empty() ? "" : "; ") + string("address ") + to_string(address.first) + " (" + address.second + ")";
+			}
+			if (!text.empty())
+			{
+				result.checks.push_back("LISSY reported vehicles with addresses that no loco has, set the LISSY address of these vehicles"
+					" to their loco address: " + text);
+			}
+		}
+		if (options.feedbacks)
+		{
+			// every contact of the project, also those that are not drawn in the track plan
+			unsigned int notInPlan = 0;
+			string notInPlanText;
+			for (auto& contact : contacts)
+			{
+				if (contact.second.count("track plan"))
+				{
+					continue;
+				}
+				++notInPlan;
+				string sources;
+				for (auto& source : contact.second)
+				{
+					sources += (sources.empty() ? "" : ", ") + source;
+				}
+				notInPlanText += (notInPlanText.empty() ? "" : "; ") + string("RM ") + to_string(contact.first) + " (" + sources + ")";
+			}
+			if (notInPlan)
+			{
+				result.checks.push_back(to_string(notInPlan) + " contacts are used in the project but not drawn in the track plan, their feedbacks are created too: "
+					+ notInPlanText);
+			}
+			const map<string,DataModel::FeedbackConfig> existing = manager.FeedbackConfigByName();
+			for (auto& contactEntry : contacts)
+			{
+				const int contact = contactEntry.first;
 				const string name = FeedbackName(contact);
 				if (existing.count(name))
 				{
@@ -1613,11 +1664,6 @@ namespace Import
 			}
 		}
 
-		if (options.routes)
-		{
-			LoadRoutes(zip, result);
-			LoadProfiles(zip, result);
-		}
 		PlanTracks(entries);
 		AssignSignalsToTracks();
 		LinkSharedFeedbackTracks();
@@ -1625,6 +1671,7 @@ namespace Import
 		if (options.tracks)
 		{
 			ImportTracks(result);
+			CreateUnplacedBlocks(contacts, result);
 		}
 		if (options.routes)
 		{
@@ -2341,6 +2388,253 @@ namespace Import
 			return;
 		}
 		++result.tracksCreated;
+	}
+
+	map<int,set<string>> WinDigipetImport::ProjectContacts(const ZipArchive& zip, const vector<PlanEntry>& entries) const
+	{
+		map<int,set<string>> contacts;
+		auto add = [&contacts](const int contact, const string& source)
+		{
+			if (contact > 0)
+			{
+				contacts[contact].insert(source);
+			}
+		};
+		for (auto& entry : entries)
+		{
+			add(entry.contact, "track plan");
+		}
+		for (auto& block : blocks)
+		{
+			add(block.first, "block");
+			for (auto& blockContact : block.second.contacts)
+			{
+				add(blockContact.first, "contact of block RM " + to_string(block.first));
+			}
+		}
+		for (auto& route : routes)
+		{
+			add(route.startContact, "route start");
+			add(route.destinationContact, "route destination");
+			add(route.reducedContact, "route reduced speed");
+			for (auto& cell : route.cells)
+			{
+				add(cell.contact, "route");
+			}
+		}
+		for (auto& profile : wdpProfiles)
+		{
+			for (auto& event : profile.events)
+			{
+				add(event.contact, "driving profile");
+			}
+		}
+		for (auto& reader : lissyReports)
+		{
+			add(reader.first, "LISSY receiver");
+		}
+
+		// contacts of the conditions and stops of the timetables (Zugfahrten-Automatik)
+		const string extension = ".fam";
+		for (auto& zipEntry : zip.GetEntries())
+		{
+			const string lowerName = ToLower(zipEntry.name);
+			if (lowerName.size() <= extension.size() || lowerName.compare(lowerName.size() - extension.size(), extension.size(), extension) != 0)
+			{
+				continue;
+			}
+			string data;
+			string error;
+			if (!zip.Extract(zipEntry, data, error))
+			{
+				continue;
+			}
+			for (auto& line : ParseTimetable(JetDatabase::Cp1252ToUtf8(reinterpret_cast<const uint8_t*>(data.data()), data.size())))
+			{
+				add(line.startContact, "timetable");
+				for (auto& stop : line.stops)
+				{
+					add(stop.first, "timetable");
+				}
+				for (auto& node : line.conditions)
+				{
+					if (node.id.empty())
+					{
+						continue;
+					}
+					const vector<string> fields = Split(node.data, '/');
+					switch (node.id[0])
+					{
+						case 'R': // "<contact>/<occupied>/<free>"
+							if (!fields.empty())
+							{
+								add(ToInt(fields[0]), "timetable condition");
+							}
+							break;
+
+						case 'K': // "<loco>/<contact>/0"
+							if (fields.size() > 1)
+							{
+								add(ToInt(fields[1]), "timetable condition");
+							}
+							break;
+
+						case 'f': // route or journey running to a contact
+							if (fields.size() > 5)
+							{
+								add(ToInt(fields[5]), "timetable condition");
+							}
+							break;
+
+						default:
+							break;
+					}
+				}
+			}
+		}
+		return contacts;
+	}
+
+	void WinDigipetImport::LoadLissyReports(const ZipArchive& zip, Result& result)
+	{
+		lissyReports.clear();
+		// "Es wurde ein Fahrzeug gemeldet vom 1. Uhlenbrock Intellibox II MARCo/Lissy Leser-Nr.6 mit nicht zugewiesener Digitaladresse 19!"
+		const string readerText = "Leser-Nr.";
+		const string addressText = "Digitaladresse ";
+		unsigned int logbooks = 0;
+		for (auto& zipEntry : zip.GetEntries())
+		{
+			const string lowerName = ToLower(zipEntry.name);
+			if (lowerName.find("logbuch") == string::npos || lowerName.size() < 4 || lowerName.compare(lowerName.size() - 4, 4, ".txt") != 0)
+			{
+				continue;
+			}
+			string data;
+			string error;
+			if (!zip.Extract(zipEntry, data, error))
+			{
+				continue;
+			}
+			++logbooks;
+			for (auto& line : Split(data, '\n'))
+			{
+				const size_t reader = line.find(readerText);
+				if (reader == string::npos)
+				{
+					continue;
+				}
+				const int contact = ToInt(line.substr(reader + readerText.size()));
+				if (contact <= 0)
+				{
+					continue;
+				}
+				set<Address>& addresses = lissyReports[contact];
+				const size_t address = line.find(addressText, reader);
+				if (address != string::npos)
+				{
+					const int locoAddress = ToInt(line.substr(address + addressText.size()));
+					if (locoAddress > 0)
+					{
+						addresses.insert(static_cast<Address>(locoAddress));
+					}
+				}
+			}
+		}
+		if (lissyReports.empty())
+		{
+			return;
+		}
+		string text;
+		for (auto& reader : lissyReports)
+		{
+			text += (text.empty() ? "" : ", ") + string("RM ") + to_string(reader.first);
+		}
+		result.checks.push_back("LISSY: " + to_string(lissyReports.size()) + " receivers reported vehicles in " + to_string(logbooks)
+			+ " logbooks of Win-Digipet: " + text + ". RailControl reports a LISSY receiver as the feedback with its number"
+			" and puts a reported loco into the block of this feedback.");
+	}
+
+	void WinDigipetImport::CreateUnplacedBlocks(const map<int,set<string>>& contacts, Result& result)
+	{
+		set<int> placed;
+		for (auto& track : plannedTracks)
+		{
+			placed.insert(track.contact);
+		}
+		vector<int> unplaced;
+		for (auto& contact : contacts)
+		{
+			const set<string>& sources = contact.second;
+			const bool isBlock = sources.count("block") || sources.count("route start") || sources.count("route destination") || sources.count("LISSY receiver");
+			// a shared contact is a block of the other project
+			if (!isBlock || placed.count(contact.first) || sharedContacts.count(contact.first) || sharedContactTracks.count(contact.first))
+			{
+				continue;
+			}
+			unplaced.push_back(contact.first);
+		}
+		if (unplaced.empty())
+		{
+			return;
+		}
+
+		const string layerName = prefix + "Blöcke ohne Gleisplan";
+		map<string,LayerID> layers = manager.LayerListByName();
+		if (!layers.count(layerName))
+		{
+			string saveResult;
+			if (!manager.LayerSave(LayerNone, layerName, saveResult))
+			{
+				result.messages.push_back("Layer " + layerName + ": " + saveResult);
+				return;
+			}
+			layers = manager.LayerListByName();
+		}
+		auto layerEntry = layers.find(layerName);
+		if (layerEntry == layers.end())
+		{
+			return;
+		}
+		const LayerID planLayer = layer;
+		layer = layerEntry->second;
+		const unsigned int created = result.tracksCreated;
+		string text;
+		// a track with rotation 0 is vertical: the blocks stand side by side in rows of 20
+		const int columns = 20;
+		const int trackLength = 5;
+		for (size_t i = 0; i < unplaced.size(); ++i)
+		{
+			const int contact = unplaced[i];
+			auto block = blocks.find(contact);
+			const string blockName = (block == blocks.end() ? string() : block->second.name);
+			PlannedTrack track;
+			track.name = prefix + "Block RM " + to_string(contact) + (blockName.empty() ? "" : " " + blockName);
+			track.displayName = "RM " + to_string(contact) + (blockName.empty() ? "" : " " + blockName);
+			track.x = static_cast<int>(i % columns) * 2;
+			track.y = static_cast<int>(i / columns) * (trackLength + 2);
+			if (track.y > std::numeric_limits<DataModel::LayoutItem::LayoutPosition>::max())
+			{
+				result.messages.push_back("Too many blocks without track plan, " + track.name + " and the following are not created");
+				break;
+			}
+			track.length = static_cast<DataModel::LayoutItem::LayoutItemSize>(trackLength);
+			track.rotation = DataModel::LayoutItem::Rotation0;
+			track.type = DataModel::TrackTypeStraight;
+			track.contact = contact;
+			const unsigned int before = result.tracksCreated;
+			CreateTrack(track, result);
+			if (result.tracksCreated > before)
+			{
+				text += (text.empty() ? "" : ", ") + track.name;
+			}
+		}
+		layer = planLayer;
+		if (text.empty())
+		{
+			return;
+		}
+		result.checks.push_back(to_string(result.tracksCreated - created) + " blocks are not drawn in the track plan, their tracks with feedback are on the layer "
+			+ layerName + ": " + text + ". Routes from or to them have no automode, their position in the track plan is unknown.");
 	}
 
 	void WinDigipetImport::LoadRoutes(const ZipArchive& zip, Result& result)

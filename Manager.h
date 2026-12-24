@@ -882,6 +882,8 @@ class Manager
 
 		// automode
 		bool LocoBaseIntoTrack(Logger::Logger* logger, const DataModel::ObjectIdentifier& locoBaseIdentifier, const TrackID trackID);
+		// a feedback of the track reported the loco (RailCom, LISSY): put it into the track if it is not on any other track
+		void LocoBaseDetectedOnTrack(const DataModel::ObjectIdentifier& locoBaseIdentifier, const TrackID trackID);
 		bool LocoRelease(const LocoID locoID);
 		bool TrackRelease(const TrackID trackID);
 		bool LocoBaseReleaseOnTrack(const TrackID trackID);

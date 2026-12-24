@@ -1166,6 +1166,10 @@ class Languages
 			TextWdpImportLayer,
 			TextWdpImportPrefix,
 			TextWdpImportShare,
+			TextLissyLocoDetected,
+			TextLissyDirectionNorth,
+			TextLissyDirectionSouth,
+			TextLissySpeed,
 			TextWagonSavedImageNotScaled,
 			MaxTexts
 		};

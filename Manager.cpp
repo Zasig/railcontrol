@@ -971,6 +971,7 @@ LocoConfig Manager::GetLocoByMfxUid(const uint32_t mfxUid) const
 DataModel::ObjectIdentifier Manager::GetLocoByDccAddress(const Address address) const
 {
 	std::lock_guard<std::mutex> guard(locoMutex);
+	const Loco* locoWithoutProtocol = nullptr;
 	for (const auto& entry : locos)
 	{
 		const Loco* loco = entry.second;
@@ -987,9 +988,21 @@ DataModel::ObjectIdentifier Manager::GetLocoByDccAddress(const Address address) 
 			case ProtocolDCC128:
 				return DataModel::ObjectIdentifier(ObjectTypeLoco, loco->GetID());
 
+			case ProtocolNone:
+				// e.g. Intellibox: the control decides the protocol, LISSY reports the loco address
+				if (!locoWithoutProtocol)
+				{
+					locoWithoutProtocol = loco;
+				}
+				continue;
+
 			default:
 				continue;
 		}
+	}
+	if (locoWithoutProtocol)
+	{
+		return DataModel::ObjectIdentifier(ObjectTypeLoco, locoWithoutProtocol->GetID());
 	}
 	return DataModel::ObjectIdentifier();
 }
@@ -6334,6 +6347,26 @@ bool Manager::Count(const CounterID counterID, const CounterType type)
 /***************************
 * Automode                 *
 ***************************/
+
+void Manager::LocoBaseDetectedOnTrack(const ObjectIdentifier& locoBaseIdentifier, const TrackID trackID)
+{
+	const LocoBase* locoBase = GetLocoBaseInternal(locoBaseIdentifier);
+	if (!locoBase)
+	{
+		return;
+	}
+	if (locoBase->GetTrackId() != TrackNone)
+	{
+		// the loco is already on a track, it is not moved automatically
+		return;
+	}
+	const Track* track = GetTrack(trackID);
+	if (!track || track->GetLocoBase().IsSet())
+	{
+		return;
+	}
+	LocoBaseIntoTrack(logger, locoBaseIdentifier, trackID);
+}
 
 bool Manager::LocoBaseIntoTrack(Logger::Logger* logger, const ObjectIdentifier& locoBaseIdentifier, const TrackID trackID)
 {
