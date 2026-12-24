@@ -28,6 +28,7 @@ along with RailControl; see the file LICENCE. If not see
 
 #include "Hardware/Protocols/MaerklinCANBridge.h"
 #include "Languages.h"
+#include "Network/Select.h"
 #include "Server/CS2/CS2Gateway.h"
 #include "Utils/Network.h"
 #include "Utils/Utils.h"
