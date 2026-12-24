@@ -402,6 +402,15 @@ namespace Import
 			Protocol accessoryProtocol = ProtocolNone;
 			LayerID layer = LayerUndeletable;
 			std::string prefix;
+			// automatic prefix (second layer of the layout without a given prefix): only names that already existed before
+			// the import get the prefix, all others keep the Win-Digipet name
+			bool autoPrefix = false;
+			std::set<std::string> namesBefore;
+			// name of a created item: prefix + base, with the automatic prefix only if base was already used
+			std::string Named(const std::string& base) const
+			{
+				return (!autoPrefix || namesBefore.count(base)) ? prefix + base : base;
+			}
 			// items of the control before the import: (type, address) -> name, contact -> feedback name
 			std::map<std::pair<ObjectType,Address>,std::string> existingItems;
 			std::map<int,std::string> existingFeedbacks;

@@ -31,7 +31,10 @@ function selectValue(key, value, elementId)
 		return;
 	}
 	keyElement.value = key;
-	keyElement.onchange();
+	if (keyElement.onchange)
+	{
+		keyElement.onchange();
+	}
 }
 
 function selectMultipleValue(changedKey, elementId, none, several)

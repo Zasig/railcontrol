@@ -108,6 +108,16 @@ namespace Import
 			return text;
 		}
 
+		// adds the names (keys) of a map "name -> item" of the manager
+		template<typename Map>
+		void AddNames(const Map& items, set<string>& names)
+		{
+			for (auto& item : items)
+			{
+				names.insert(item.first);
+			}
+		}
+
 		string AccessoryAddressText(const Address& address)
 		{
 			return "address " + to_string(address);
@@ -368,9 +378,70 @@ namespace Import
 		}
 		// "SBF" becomes "SBF ", a prefix that already ends with a separator is used as it is
 		prefix = Trim(options.namePrefix);
+		autoPrefix = false;
+		namesBefore.clear();
+		bool otherLayersUsed = false;
+		bool targetLayerUsed = false;
+		for (auto& track : manager.TrackListIdByName())
+		{
+			const DataModel::Track* existingTrack = manager.GetTrack(track.second);
+			if (!existingTrack)
+			{
+				continue;
+			}
+			(existingTrack->GetPosZ() == layer ? targetLayerUsed : otherLayersUsed) = true;
+		}
+		if (prefix.empty() && otherLayersUsed && !targetLayerUsed)
+		{
+			// a second project on an empty layer without prefix: its tracks ("Track 70/12"), feedbacks and routes would have
+			// the names of those of the first project and would not be created, the name of the project folder becomes the prefix.
+			// A project imported again onto its own layer keeps its names, the existing items are skipped.
+			string projectName;
+			for (auto& zipEntry : zip.GetEntries())
+			{
+				const string lowerName = ToLower(zipEntry.name);
+				const string planFile = "gplan.dat";
+				if (lowerName.size() < planFile.size() || lowerName.compare(lowerName.size() - planFile.size(), planFile.size(), planFile) != 0)
+				{
+					continue;
+				}
+				string folder = zipEntry.name.substr(0, zipEntry.name.size() - planFile.size());
+				while (!folder.empty() && (folder.back() == '/' || folder.back() == '\\'))
+				{
+					folder.pop_back();
+				}
+				const size_t separator = folder.find_last_of("/\\");
+				projectName = Trim(separator == string::npos ? folder : folder.substr(separator + 1));
+				break;
+			}
+			if (!projectName.empty())
+			{
+				prefix = projectName;
+				autoPrefix = true;
+				result.checks.push_back("The layout already has tracks on other layers and no name prefix was given: items whose Win-Digipet name"
+					" is already used (e.g. \"Track 70/12\") get the prefix \"" + projectName + "\", all others keep their names");
+			}
+		}
 		if (!prefix.empty() && string(" -_:/.").find(prefix.back()) == string::npos)
 		{
 			prefix += " ";
+		}
+		if (autoPrefix)
+		{
+			// names of all items before the import, the prefix is only needed for these
+			AddNames(manager.LocoIdsByName(), namesBefore);
+			AddNames(manager.AccessoryConfigByName(), namesBefore);
+			AddNames(manager.FeedbackConfigByName(), namesBefore);
+			AddNames(manager.TrackListIdByName(), namesBefore);
+			AddNames(manager.SwitchConfigByName(), namesBefore);
+			AddNames(manager.RouteListByName(), namesBefore);
+			AddNames(manager.LayerListByName(), namesBefore);
+			AddNames(manager.SignalConfigByName(), namesBefore);
+			AddNames(manager.TurntableListByName(), namesBefore);
+			AddNames(manager.MacroListByName(), namesBefore);
+			AddNames(manager.JourneyListByName(), namesBefore);
+			AddNames(manager.TimetableListByName(), namesBefore);
+			AddNames(manager.ProfileListByName(), namesBefore);
 		}
 		accessoryProtocol = ChooseAccessoryProtocol(options.controlId);
 		AccessoryAddresses accessoriesBefore;
@@ -409,6 +480,7 @@ namespace Import
 		jumps.clear();
 		blocks.clear();
 		lissyReports.clear();
+		namesBefore.clear();
 		wdpProfiles.clear();
 		routeStartContacts.clear();
 		tractionNames.clear();
@@ -646,7 +718,7 @@ namespace Import
 		{
 			return existing->second;
 		}
-		return prefix + "RM " + to_string(contact);
+		return Named("RM " + to_string(contact));
 	}
 
 	void WinDigipetImport::CollectSharedItems(const Options& options)
@@ -1411,7 +1483,7 @@ namespace Import
 					continue;
 				}
 				done.insert(key);
-				string name = prefix + (entry.name.empty() ? (string(1, entry.type) + " " + to_string(entry.address1)) : entry.name);
+				string name = Named(entry.name.empty() ? (string(1, entry.type) + " " + to_string(entry.address1)) : entry.name);
 				// different items with the same name get the address appended
 				auto usedName = usedNames.find(name);
 				if (usedName != usedNames.end() && usedName->second != key)
@@ -1637,7 +1709,7 @@ namespace Import
 				const string name = FeedbackName(contact);
 				if (existing.count(name))
 				{
-					if (name == prefix + "RM " + to_string(contact))
+					if (name == Named("RM " + to_string(contact)))
 					{
 						++result.skipped;
 					}
@@ -2134,7 +2206,7 @@ namespace Import
 							track.rotation = DataModel::LayoutItem::Rotation0;
 							break;
 					}
-					track.name = prefix + "Track " + to_string(entry.x) + "/" + to_string(entry.y);
+					track.name = Named("Track " + to_string(entry.x) + "/" + to_string(entry.y));
 					track.type = DataModel::TrackTypeTurn;
 					trackCells[position] = plannedTracks.size();
 					plannedTracks.push_back(track);
@@ -2174,8 +2246,8 @@ namespace Import
 			{
 				auto block = blocks.find(entry.contact);
 				const string blockName = block == blocks.end() ? "" : block->second.name;
-				track.name = prefix + "Block RM " + to_string(entry.contact) + (blockName.empty() ? "" : " " + blockName)
-					+ " (" + to_string(entry.x) + "/" + to_string(entry.y) + ")";
+				track.name = Named("Block RM " + to_string(entry.contact) + (blockName.empty() ? "" : " " + blockName)
+					+ " (" + to_string(entry.x) + "/" + to_string(entry.y) + ")");
 				// a longer name would be cut off in the layout
 				static const size_t charactersPerCell = 5;
 				track.displayName = (track.length > 1 ? "RM " : "") + to_string(entry.contact);
@@ -2186,7 +2258,7 @@ namespace Import
 			}
 			else
 			{
-				track.name = prefix + "Track " + to_string(entry.x) + "/" + to_string(entry.y);
+				track.name = Named("Track " + to_string(entry.x) + "/" + to_string(entry.y));
 			}
 			plannedTracks.push_back(track);
 		}
@@ -2578,7 +2650,7 @@ namespace Import
 			return;
 		}
 
-		const string layerName = prefix + "Blöcke ohne Gleisplan";
+		const string layerName = Named("Blöcke ohne Gleisplan");
 		map<string,LayerID> layers = manager.LayerListByName();
 		if (!layers.count(layerName))
 		{
@@ -2608,7 +2680,7 @@ namespace Import
 			auto block = blocks.find(contact);
 			const string blockName = (block == blocks.end() ? string() : block->second.name);
 			PlannedTrack track;
-			track.name = prefix + "Block RM " + to_string(contact) + (blockName.empty() ? "" : " " + blockName);
+			track.name = Named("Block RM " + to_string(contact) + (blockName.empty() ? "" : " " + blockName));
 			track.displayName = "RM " + to_string(contact) + (blockName.empty() ? "" : " " + blockName);
 			track.x = static_cast<int>(i % columns) * 2;
 			track.y = static_cast<int>(i / columns) * (trackLength + 2);
@@ -2676,7 +2748,7 @@ namespace Import
 					c = '-';
 				}
 			}
-			route.name = prefix + (description.empty() ? "Route " + idText : idText + " " + description);
+			route.name = Named(description.empty() ? "Route " + idText : idText + " " + description);
 			// Win-Digipet allows several routes with the same text (alternative ways)
 			const string baseName = route.name;
 			for (unsigned int number = 2; usedRouteNames.count(route.name); ++number)
@@ -3257,7 +3329,7 @@ namespace Import
 				routeProfiles[routeId] = profile;
 			}
 			WdpProfile wdpProfile;
-			wdpProfile.name = prefix + name;
+			wdpProfile.name = Named(name);
 			wdpProfile.routeId = routeId;
 			wdpProfile.locoId = locoId;
 			wdpProfile.locoText = Trim(table.Get(row, "P_Lok_Text"));
@@ -3829,7 +3901,7 @@ namespace Import
 			{
 				name = "Journey " + table.Get(row, "ZF_ID");
 			}
-			name = prefix + name;
+			name = Named(name);
 			journeyNames[ToInt(table.Get(row, "ZF_ID"))] = name;
 			if (existingJourneys.count(name))
 			{
@@ -4520,7 +4592,7 @@ namespace Import
 
 	bool WinDigipetImport::ImportTimetable(const string& fileName, const vector<const vector<TimetableLine>*>& files, Result& result)
 	{
-		const string name = prefix + fileName;
+		const string name = Named(fileName);
 		const string timetableText = "Timetable " + name;
 		if (manager.TimetableListByName().count(name))
 		{
@@ -5229,7 +5301,7 @@ namespace Import
 			{
 				continue;
 			}
-			const string name = prefix + macroText;
+			const string name = Named(macroText);
 			if (existingMacros.count(name))
 			{
 				++result.skipped;
@@ -5331,7 +5403,7 @@ namespace Import
 
 	string WinDigipetImport::CreateSignal(const PlanEntry& entry, const string& uniqueName, const DataModel::AccessoryType type, const Options& options, Result& result)
 	{
-		const string name = entry.name.empty() ? prefix + "Signal " + to_string(entry.address1) : uniqueName;
+		const string name = entry.name.empty() ? Named("Signal " + to_string(entry.address1)) : uniqueName;
 		if (manager.SignalConfigByName().count(name))
 		{
 			result.messages.push_back("Signal " + name + " skipped: already exists");
@@ -5402,7 +5474,7 @@ namespace Import
 		const map<string,DataModel::Turntable*> existing = manager.TurntableListByName();
 		for (auto& turntable : connections)
 		{
-			const string name = prefix + turntable.first;
+			const string name = Named(turntable.first);
 			vector<const PlanEntry*>& list = turntable.second;
 			// Win-Digipet switches a connection with address and port: the first connection of an address is red, the second green
 			std::stable_sort(list.begin(), list.end(), [](const PlanEntry* a, const PlanEntry* b) { return a->address1 < b->address1; });
@@ -5476,7 +5548,7 @@ namespace Import
 
 	string WinDigipetImport::CreateAccessory(const PlanEntry& entry, const string& uniqueName, const CellPosition& position, const Options& options, Result& result)
 	{
-		const string name = entry.name.empty() ? prefix + "Accessory " + to_string(entry.address1) : uniqueName;
+		const string name = entry.name.empty() ? Named("Accessory " + to_string(entry.address1)) : uniqueName;
 		if (manager.AccessoryConfigByName().count(name))
 		{
 			result.messages.push_back("Accessory " + name + " skipped: already exists");
