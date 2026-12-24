@@ -21,6 +21,7 @@ along with RailControl; see the file LICENCE. If not see
 #pragma once
 
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <utility>
@@ -54,6 +55,14 @@ namespace Import
 				bool feedbacks = true;
 				bool tracks = true; // track layout
 				bool routes = true; // routes, need the track layout
+				// layer of the track layout, switches, signals and accessories: a second project can be imported on its own layer
+				LayerID layer = LayerUndeletable;
+				// put in front of the names of the layout items, feedbacks, routes, journeys, macros, timetables and driving profiles
+				// so that the items of a second project do not collide with those of the first one (locos and wagons keep their names)
+				std::string namePrefix;
+				// switches, signals and accessories with an address and feedbacks with a contact that an item of the control already
+				// uses are the same item (e.g. the transition area that two projects of one layout both show): the existing item is used
+				bool shareExisting = true;
 			};
 
 			struct Result
@@ -251,6 +260,8 @@ namespace Import
 
 			// reads ZNFELDER.DAT, the settings of the blocks
 			void LoadBlocks(const ZipArchive& zip, Result& result);
+			// JUMP.DAT: jump connections of the track plan (a track that leaves a cell continues at another cell)
+			void LoadJumps(const ZipArchive& zip, Result& result);
 			// Length of all contacts of the block in cm, 0 if one of them is unknown or the block has no list of contacts
 			Length BlockLength(const Block& block) const;
 			// contact and name of a block for the report
@@ -293,8 +304,8 @@ namespace Import
 			// groups of conditions, all groups have to be fulfilled, a group is fulfilled by one of its conditions
 			typedef std::vector<std::vector<DataModel::Timetable::Condition>> ConditionGroups;
 			// converts a node with its children, false if RailControl has no equivalent
-			static bool TimetableConditions(const std::vector<TimetableLine::ConditionNode>& nodes, const TimetableLine::ConditionNode& node, const bool negated,
-				const std::map<int,std::set<TrackID>>& tracks, const std::map<std::string,DataModel::Feedback*>& feedbacks, ConditionGroups& groups);
+			bool TimetableConditions(const std::vector<TimetableLine::ConditionNode>& nodes, const TimetableLine::ConditionNode& node, const bool negated,
+				const std::map<int,std::set<TrackID>>& tracks, const std::map<std::string,DataModel::Feedback*>& feedbacks, ConditionGroups& groups) const;
 			std::string TimetableConditionsText(const std::vector<DataModel::Timetable::Condition>& conditions) const;
 			// allowed propulsions and train types of the vehicle matrix, returns a text for the report
 			std::string TimetableMatrix(const std::string& matrix, DataModel::Timetable::Entry& entry, std::string& notImported) const;
@@ -318,7 +329,7 @@ namespace Import
 			// and the direction of travel on the other tracks. reverses is set if the train changes its direction within the route.
 			bool FindBlocks(const RouteData& route, TrackID& fromTrack, Orientation& fromOrientation,
 				TrackID& toTrack, Orientation& toOrientation, std::set<std::string>& behindTracks,
-				std::map<std::string,Orientation>& trackOrientations, bool& reverses) const;
+				std::map<std::string,Orientation>& trackOrientations, bool& reverses, std::string& reason) const;
 			// the cells of the route between two of its contacts
 			bool RoutePart(const RouteData& route, const int startContact, const int destinationContact, RouteData& part) const;
 			std::vector<RouteData> SplitReversingRoutes(Result& result) const;
@@ -345,8 +356,16 @@ namespace Import
 			static DataModel::LayoutItem::LayoutRotation RotationForEntrySide(const unsigned int side);
 			static void SwitchSides(const PlanEntry& entry, unsigned int& entrySide, unsigned int& branchSide);
 
-			void CreateSwitch(const PlanEntry& entry, const std::string& name, const Address address,
+			// returns the name of the switch, the name of the existing switch if it is shared
+			std::string CreateSwitch(const PlanEntry& entry, const std::string& name, const Address address,
 				const bool threeWay, const Options& options, Result& result);
+			// name of an existing item of the type with the address that is used instead of a new one, empty if there is none
+			std::string SharedItem(const ObjectType type, const Address address, const std::string& name, const PlanEntry& entry);
+			// existing items and feedbacks of the control that the import shares
+			void CollectSharedItems(const Options& options);
+			// the tracks of the existing feedbacks of shared contacts are the blocks of these contacts
+			void LinkSharedFeedbackTracks();
+			void ReportSharedItems(Result& result) const;
 			std::string CreateSignal(const PlanEntry& entry, const std::string& uniqueName, const DataModel::AccessoryType type, const Options& options, Result& result);
 			// Win-Digipet draws each track connection of a turntable as item X named "<turntable> <number>-<connection>"
 			static bool TurntableName(const std::string& itemName, std::string& turntableName);
@@ -357,9 +376,33 @@ namespace Import
 			Protocol ChooseAccessoryProtocol(const ControlID controlId) const;
 
 			static std::string lastReport;
+			// only one import at a time
+			static std::mutex importMutex;
+
+			// name of the feedback of a Win-Digipet contact
+			std::string FeedbackName(const int contact) const;
+			// address -> name of the switches, signals, accessories and turntables, bus and pin -> name of the feedbacks of a control
+			typedef std::vector<std::pair<Address,std::string>> AccessoryAddresses;
+			typedef std::vector<std::pair<std::pair<FeedbackBus,FeedbackPin>,std::string>> FeedbackAddresses;
+			void CollectAddresses(const ControlID controlId, AccessoryAddresses& accessories, FeedbackAddresses& feedbacks) const;
+			// reports the imported items with an address that an item of the control already used before the import
+			// (e.g. an item of the first project when a second project is imported)
+			void CheckAddressConflicts(const ControlID controlId, const AccessoryAddresses& accessoriesBefore,
+				const FeedbackAddresses& feedbacksBefore, Result& result) const;
 
 			Manager& manager;
 			Protocol accessoryProtocol = ProtocolNone;
+			LayerID layer = LayerUndeletable;
+			std::string prefix;
+			// items of the control before the import: (type, address) -> name, contact -> feedback name
+			std::map<std::pair<ObjectType,Address>,std::string> existingItems;
+			std::map<int,std::string> existingFeedbacks;
+			// shared items for the report: name -> cells of this project, contacts used of the existing feedbacks
+			std::map<std::string,std::string> sharedItems;
+			std::set<std::string> sharedItemNames;
+			std::set<int> sharedContacts;
+			// shared contact -> existing track linked to its feedback
+			std::map<int,std::string> sharedContactTracks;
 			std::map<CellPosition,const PlanEntry*> grid;
 			std::map<CellPosition,unsigned int> connections;
 			std::set<CellPosition> turntableCells; // cells of the turntables in the layout, connected to all sides
@@ -372,6 +415,7 @@ namespace Import
 			std::vector<std::string> matrixTexts; // MatrixColumns * MatrixEntries texts of the vehicle matrix
 			std::map<int,Block> blocks; // contact -> block settings
 			std::map<int,std::string> feedbackTracks; // contact drawn on several tracks -> the track linked to its feedback
+			std::multimap<std::pair<CellPosition,unsigned int>,CellPosition> jumps; // cell and side it is left through -> cell where the track continues
 			// Win-Digipet route ID -> names and destination contacts of the RailControl routes (a split route has two)
 			std::map<int,std::vector<std::pair<std::string,int>>> importedRoutes;
 			std::map<std::string,std::string> tractionNames; // Win-Digipet traction without spaces -> RailControl loco or multiple unit

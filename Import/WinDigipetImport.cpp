@@ -79,6 +79,46 @@ namespace Import
 			return atoi(value.c_str());
 		}
 
+		// "<new item> = <existing item> (<address>)" for each item of after with an address that an item of before already uses,
+		// the items of before keep their names, so the new items are those with a name that before does not contain
+		template<typename Key>
+		string AddressConflicts(const vector<std::pair<Key,string>>& before, const vector<std::pair<Key,string>>& after,
+			string (*addressText)(const Key&))
+		{
+			set<string> namesBefore;
+			map<Key,string> usedBy;
+			for (auto& item : before)
+			{
+				namesBefore.insert(item.second);
+				usedBy.insert(item);
+			}
+			string text;
+			for (auto& item : after)
+			{
+				if (namesBefore.count(item.second))
+				{
+					continue;
+				}
+				auto used = usedBy.find(item.first);
+				if (used != usedBy.end())
+				{
+					text += (text.empty() ? "" : ", ") + item.second + " = " + used->second + " (" + addressText(item.first) + ")";
+				}
+			}
+			return text;
+		}
+
+		string AccessoryAddressText(const Address& address)
+		{
+			return "address " + to_string(address);
+		}
+
+		string FeedbackAddressText(const std::pair<FeedbackBus,FeedbackPin>& address)
+		{
+			// contacts 1001-2000 are the contacts 1-1000 of bus 1 and so on
+			return "contact " + to_string(address.first * 1000 + address.second);
+		}
+
 		string Trim(const string& in)
 		{
 			const size_t start = in.find_first_not_of(" \t\r\n");
@@ -289,6 +329,14 @@ namespace Import
 
 	bool WinDigipetImport::Import(const string& zipData, const Options& options, Result& result)
 	{
+		// a second import while one is running (e.g. the OK button clicked several times) would create every item again:
+		// the names are not yet in use when it checks them, the manager then renames the items with a number
+		std::unique_lock<std::mutex> running(importMutex, std::try_to_lock);
+		if (!running.owns_lock())
+		{
+			result.messages.push_back("Another Win-Digipet import is running, wait until it is finished");
+			return false;
+		}
 		ZipArchive zip;
 		string error;
 		if (!zip.Open(zipData, error))
@@ -311,11 +359,29 @@ namespace Import
 			lastReport = Report(result);
 			return false;
 		}
+		layer = options.layer;
+		if (!manager.GetLayer(layer))
+		{
+			result.messages.push_back("Layer " + std::to_string(layer) + " does not exist");
+			lastReport = Report(result);
+			return false;
+		}
+		// "SBF" becomes "SBF ", a prefix that already ends with a separator is used as it is
+		prefix = Trim(options.namePrefix);
+		if (!prefix.empty() && string(" -_:/.").find(prefix.back()) == string::npos)
+		{
+			prefix += " ";
+		}
 		accessoryProtocol = ChooseAccessoryProtocol(options.controlId);
+		AccessoryAddresses accessoriesBefore;
+		FeedbackAddresses feedbacksBefore;
+		CollectAddresses(options.controlId, accessoriesBefore, feedbacksBefore);
+		CollectSharedItems(options);
 		LoadMatrixTexts(zip, result);
 		if (options.tracks || options.routes)
 		{
 			LoadBlocks(zip, result);
+			LoadJumps(zip, result);
 		}
 		if (options.locos)
 		{
@@ -331,6 +397,15 @@ namespace Import
 		{
 			ImportProfiles(result);
 		}
+		ReportSharedItems(result);
+		CheckAddressConflicts(options.controlId, accessoriesBefore, feedbacksBefore, result);
+		existingItems.clear();
+		existingFeedbacks.clear();
+		sharedItems.clear();
+		sharedItemNames.clear();
+		sharedContacts.clear();
+		sharedContactTracks.clear();
+		jumps.clear();
 		blocks.clear();
 		wdpProfiles.clear();
 		routeStartContacts.clear();
@@ -559,6 +634,178 @@ namespace Import
 	}
 
 	string WinDigipetImport::lastReport;
+	std::mutex WinDigipetImport::importMutex;
+
+	string WinDigipetImport::FeedbackName(const int contact) const
+	{
+		// a contact that an existing feedback of the control already uses is that feedback
+		auto existing = existingFeedbacks.find(contact);
+		if (existing != existingFeedbacks.end())
+		{
+			return existing->second;
+		}
+		return prefix + "RM " + to_string(contact);
+	}
+
+	void WinDigipetImport::CollectSharedItems(const Options& options)
+	{
+		existingItems.clear();
+		existingFeedbacks.clear();
+		sharedItems.clear();
+		sharedItemNames.clear();
+		sharedContacts.clear();
+		sharedContactTracks.clear();
+		if (!options.shareExisting)
+		{
+			return;
+		}
+		const ObjectType types[] = { ObjectTypeSwitch, ObjectTypeSignal, ObjectTypeAccessory };
+		const map<string,DataModel::AccessoryConfig> lists[] = { manager.SwitchConfigByName(), manager.SignalConfigByName(), manager.AccessoryConfigByName() };
+		for (size_t type = 0; type < 3; ++type)
+		{
+			for (auto& item : lists[type])
+			{
+				if (item.second.GetControlId() == options.controlId)
+				{
+					// several items with one address: the first one by name is used
+					existingItems.insert(std::make_pair(std::make_pair(types[type], item.second.GetAddress()), item.first));
+				}
+			}
+		}
+		for (auto& feedback : manager.FeedbackConfigByName())
+		{
+			if (feedback.second.GetControlId() == options.controlId)
+			{
+				// contacts 1001-2000 are the contacts 1-1000 of bus 1 and so on
+				const int contact = static_cast<int>(feedback.second.GetBus()) * 1000 + static_cast<int>(feedback.second.GetPin());
+				existingFeedbacks.insert(std::make_pair(contact, feedback.first));
+			}
+		}
+	}
+
+	string WinDigipetImport::SharedItem(const ObjectType type, const Address address, const string& name, const PlanEntry& entry)
+	{
+		auto existing = existingItems.find(std::make_pair(type, address));
+		if (existing == existingItems.end())
+		{
+			return "";
+		}
+		string& cells = sharedItems[name + " = " + existing->second + " (address " + to_string(address) + ")"];
+		cells += (cells.empty() ? "" : ", ") + to_string(entry.x) + "/" + to_string(entry.y);
+		sharedItemNames.insert(existing->second);
+		return existing->second;
+	}
+
+	void WinDigipetImport::LinkSharedFeedbackTracks()
+	{
+		const map<string,DataModel::Feedback*> feedbacks = manager.FeedbackListByName();
+		for (auto& track : plannedTracks)
+		{
+			if (track.contact <= 0 || sharedContactTracks.count(track.contact))
+			{
+				continue;
+			}
+			auto name = existingFeedbacks.find(track.contact);
+			if (name == existingFeedbacks.end())
+			{
+				continue;
+			}
+			sharedContacts.insert(track.contact);
+			auto feedback = feedbacks.find(name->second);
+			if (feedback == feedbacks.end() || feedback->second->GetTrack() == nullptr)
+			{
+				// the feedback is not linked to a track yet: the track of this project gets it
+				continue;
+			}
+			// the existing track is the block of the contact: it reports the occupation, the routes of this project reserve it
+			// and the tracks of this project drawn with the contact are locked with it
+			sharedContactTracks[track.contact] = feedback->second->GetTrack()->GetName();
+			feedbackTracks[track.contact] = feedback->second->GetTrack()->GetName();
+		}
+	}
+
+	void WinDigipetImport::ReportSharedItems(Result& result) const
+	{
+		if (!sharedItems.empty())
+		{
+			string text;
+			for (auto& item : sharedItems)
+			{
+				text += (text.empty() ? "" : "; ") + item.first + " at " + item.second;
+			}
+			result.checks.push_back("Switches, signals and accessories with an address that an existing item of the control already uses are that item"
+				" and were not created again (e.g. the transition area that two projects of the layout both show), their cells stay empty"
+				" on this layer: " + text + ". The routes of this project switch the existing items. If they are different decoders,"
+				" import again without sharing existing items and correct the addresses.");
+		}
+		if (!sharedContacts.empty())
+		{
+			string text;
+			for (int contact : sharedContacts)
+			{
+				auto feedback = existingFeedbacks.find(contact);
+				text += (text.empty() ? "" : "; ") + string("RM ") + to_string(contact) + " = " + feedback->second;
+				auto track = sharedContactTracks.find(contact);
+				if (track != sharedContactTracks.end())
+				{
+					text += " (block " + track->second + ")";
+				}
+			}
+			result.checks.push_back("Contacts that an existing feedback of the control already uses are that feedback: " + text
+				+ ". Routes of this project that start or end at such a contact use the existing block, so that routes of both projects"
+				" reserve the same block; the direction in the block is taken from the track plan of this project, check it.");
+		}
+	}
+
+	void WinDigipetImport::CollectAddresses(const ControlID controlId, AccessoryAddresses& accessories, FeedbackAddresses& feedbacks) const
+	{
+		accessories.clear();
+		feedbacks.clear();
+		for (auto list : { manager.SwitchConfigByName(), manager.SignalConfigByName(), manager.AccessoryConfigByName() })
+		{
+			for (auto& item : list)
+			{
+				if (item.second.GetControlId() == controlId)
+				{
+					accessories.push_back(std::make_pair(item.second.GetAddress(), item.first));
+				}
+			}
+		}
+		for (auto& turntable : manager.TurntableListByName())
+		{
+			if (turntable.second->GetControlID() == controlId)
+			{
+				accessories.push_back(std::make_pair(turntable.second->GetAddress(), turntable.first));
+			}
+		}
+		for (auto& feedback : manager.FeedbackConfigByName())
+		{
+			if (feedback.second.GetControlId() == controlId)
+			{
+				feedbacks.push_back(std::make_pair(std::make_pair(feedback.second.GetBus(), feedback.second.GetPin()), feedback.first));
+			}
+		}
+	}
+
+	void WinDigipetImport::CheckAddressConflicts(const ControlID controlId, const AccessoryAddresses& accessoriesBefore,
+		const FeedbackAddresses& feedbacksBefore, Result& result) const
+	{
+		AccessoryAddresses accessoriesAfter;
+		FeedbackAddresses feedbacksAfter;
+		CollectAddresses(controlId, accessoriesAfter, feedbacksAfter);
+		const string accessoryConflicts = AddressConflicts<Address>(accessoriesBefore, accessoriesAfter, AccessoryAddressText);
+		if (!accessoryConflicts.empty())
+		{
+			result.checks.push_back("Imported switches, signals, accessories or turntables with an address that an existing item of the control already uses: "
+				+ accessoryConflicts + ". Correct the address if the items are different decoders.");
+		}
+		const string feedbackConflicts = AddressConflicts<std::pair<FeedbackBus,FeedbackPin>>(feedbacksBefore, feedbacksAfter, FeedbackAddressText);
+		if (!feedbackConflicts.empty())
+		{
+			result.checks.push_back("Imported feedbacks with a contact that an existing feedback of the control already uses: "
+				+ feedbackConflicts + ". Correct the contact if the feedbacks are different.");
+		}
+	}
 
 	string WinDigipetImport::Report(const Result& result)
 	{
@@ -783,17 +1030,45 @@ namespace Import
 			return;
 		}
 		const string text = JetDatabase::Cp1252ToUtf8(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+		unsigned int unmarkedBlocks = 0;
 		for (auto& line : Split(text, '\n'))
 		{
-			const vector<string> fields = Split(line, '|');
-			if (fields.size() < BlockMinFields || fields[0].empty() || fields[0][0] != '@')
+			vector<string> fields = Split(line, '|');
+			if (fields.empty() || fields[0].empty())
 			{
 				continue;
 			}
-			const int contact = ToInt(fields[BlockContact]);
+			const bool marked = (fields[0][0] == '@');
+			int contact = 0;
+			bool sizesKnown = true;
+			if (marked)
+			{
+				if (fields.size() < BlockMinFields)
+				{
+					continue;
+				}
+				contact = ToInt(fields[BlockContact]);
+			}
+			else
+			{
+				// Win-Digipet 2018: no leading marker, the fields start one position earlier ("LE 8|name|1|8|1|matrix|...|8#0.0|...").
+				// Field 2 is 1 for a used train number field, field 3 is its contact. The meaning of the length and speed fields
+				// is not confirmed for this format (values like 1.0 or 15.0 for station tracks), they are not imported.
+				if (fields.size() < static_cast<size_t>(BlockMinFields) - 1 || fields[2] != "1")
+				{
+					continue;
+				}
+				contact = ToInt(fields[3]);
+				fields.insert(fields.begin(), string());
+				sizesKnown = false;
+			}
 			if (contact <= 0)
 			{
 				continue;
+			}
+			if (!marked)
+			{
+				++unmarkedBlocks;
 			}
 			Block block;
 			block.name = Trim(fields[BlockName]);
@@ -801,26 +1076,70 @@ namespace Import
 			{
 				block.name.clear();
 			}
-			block.length = static_cast<Length>(std::max(0, ToInt(fields[BlockLengthCm])));
+			block.length = sizesKnown ? static_cast<Length>(std::max(0, ToInt(fields[BlockLengthCm]))) : 0;
 			if (!fields[BlockContacts].empty())
 			{
 				for (auto& part : Split(fields[BlockContacts], ';'))
 				{
 					const vector<string> values = Split(part, '#');
+					if (values.empty() || ToInt(values[0]) <= 0)
+					{
+						continue;
+					}
 					block.contacts.push_back(std::make_pair(ToInt(values[0]),
-						static_cast<Length>(values.size() > 1 ? std::max(0, ToInt(values[1])) : 0)));
+						static_cast<Length>(sizesKnown && values.size() > 1 ? std::max(0, ToInt(values[1])) : 0)));
 				}
 			}
 			if (fields[BlockMatrix] != "NO")
 			{
 				block.matrix = Trim(fields[BlockMatrix]);
 			}
-			block.maxSpeed = ToInt(fields[BlockMaxSpeed]);
-			if (ToInt(fields[BlockDistance1]) || ToInt(fields[BlockDistance2]) || ToInt(fields[BlockDistance3]) || ToInt(fields[BlockDistance4]))
+			block.maxSpeed = sizesKnown ? ToInt(fields[BlockMaxSpeed]) : 0;
+			if (sizesKnown && (ToInt(fields[BlockDistance1]) || ToInt(fields[BlockDistance2]) || ToInt(fields[BlockDistance3]) || ToInt(fields[BlockDistance4])))
 			{
 				block.distances = fields[BlockDistance1] + "/" + fields[BlockDistance2] + "/" + fields[BlockDistance3] + "/" + fields[BlockDistance4];
 			}
 			blocks[contact] = block;
+		}
+		if (unmarkedBlocks)
+		{
+			result.checks.push_back("ZNFELDER.DAT (format of Win-Digipet 2018): names, contacts and vehicle matrix of " + to_string(unmarkedBlocks)
+				+ " blocks imported, the block lengths and maximum speeds not (the meaning of these fields is not confirmed): set the maximum train length"
+				" of the routes manually if needed");
+		}
+	}
+
+	void WinDigipetImport::LoadJumps(const ZipArchive& zip, Result& result)
+	{
+		jumps.clear();
+		string data;
+		string error;
+		if (!zip.Find("JUMP.DAT") || !zip.Extract("JUMP.DAT", data, error))
+		{
+			return;
+		}
+		// "x1#y1#side1#x2#y2#side2#..." : the track leaving cell 1 through side 1 continues at cell 2 in the direction side 2
+		unsigned int count = 0;
+		for (auto& line : Split(data, '\n'))
+		{
+			const vector<string> fields = Split(Trim(line), '#');
+			if (fields.size() < 6)
+			{
+				continue;
+			}
+			const unsigned int side = static_cast<unsigned int>(ToInt(fields[2]));
+			if (side != SideNorth && side != SideEast && side != SideSouth && side != SideWest)
+			{
+				continue;
+			}
+			jumps.insert(std::make_pair(std::make_pair(CellPosition(ToInt(fields[0]), ToInt(fields[1])), side),
+				CellPosition(ToInt(fields[3]), ToInt(fields[4]))));
+			++count;
+		}
+		if (count)
+		{
+			result.checks.push_back("Track plan: " + to_string(count) + " jump connections (JUMP.DAT) are used to find the blocks of the routes,"
+				" RailControl does not show them: the track ends at the jump cells");
 		}
 	}
 
@@ -1090,7 +1409,7 @@ namespace Import
 					continue;
 				}
 				done.insert(key);
-				string name = entry.name.empty() ? (string(1, entry.type) + " " + to_string(entry.address1)) : entry.name;
+				string name = prefix + (entry.name.empty() ? (string(1, entry.type) + " " + to_string(entry.address1)) : entry.name);
 				// different items with the same name get the address appended
 				auto usedName = usedNames.find(name);
 				if (usedName != usedNames.end() && usedName->second != key)
@@ -1121,14 +1440,12 @@ namespace Import
 								+ to_string(entry.x) + "/" + to_string(entry.y));
 							break;
 						}
-						CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result);
-						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
+						items.push_back({ ObjectTypeSwitch, CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result), entry.type, 0, false });
 						break;
 					}
 
 					case 'W': // turnout
-						CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result);
-						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
+						items.push_back({ ObjectTypeSwitch, CreateSwitch(entry, name, static_cast<Address>(entry.address1), false, options, result), entry.type, 0, false });
 						break;
 
 					case 'D': // three way turnout, uses two consecutive addresses
@@ -1137,15 +1454,13 @@ namespace Import
 							result.messages.push_back("Three way switch " + name + ": addresses "
 								+ to_string(entry.address1) + "/" + to_string(entry.address2) + " not consecutive, check second address");
 						}
-						CreateSwitch(entry, name, static_cast<Address>(entry.address1), true, options, result);
-						items.push_back({ ObjectTypeSwitch, name, entry.type, 0, false });
+						items.push_back({ ObjectTypeSwitch, CreateSwitch(entry, name, static_cast<Address>(entry.address1), true, options, result), entry.type, 0, false });
 						result.checks.push_back("Three way switch " + name + " (addresses " + to_string(entry.address1) + "/" + to_string(entry.address2)
 							+ "): which Win-Digipet position is left and which is right is assumed, check the positions in the routes");
 						break;
 
 					case 'K': // double slip switch, two drives
-						CreateSwitch(entry, name + " 1", static_cast<Address>(entry.address1), false, options, result);
-						items.push_back({ ObjectTypeSwitch, name + " 1", entry.type, 1, false });
+						items.push_back({ ObjectTypeSwitch, CreateSwitch(entry, name + " 1", static_cast<Address>(entry.address1), false, options, result), entry.type, 1, false });
 						if (entry.address2 > 0)
 						{
 							// place the second drive on the second cell if available, otherwise both drives would share a cell
@@ -1155,8 +1470,7 @@ namespace Import
 							{
 								secondEntry.x = entry.x + 1;
 							}
-							CreateSwitch(secondEntry, name + " 2", static_cast<Address>(entry.address2), false, options, result);
-							items.push_back({ ObjectTypeSwitch, name + " 2", entry.type, 2, false });
+							items.push_back({ ObjectTypeSwitch, CreateSwitch(secondEntry, name + " 2", static_cast<Address>(entry.address2), false, options, result), entry.type, 2, false });
 						}
 						break;
 
@@ -1269,10 +1583,18 @@ namespace Import
 			const map<string,DataModel::FeedbackConfig> existing = manager.FeedbackConfigByName();
 			for (int contact : contacts)
 			{
-				const string name = "RM " + to_string(contact);
+				const string name = FeedbackName(contact);
 				if (existing.count(name))
 				{
-					++result.skipped;
+					if (name == prefix + "RM " + to_string(contact))
+					{
+						++result.skipped;
+					}
+					else
+					{
+						// existing feedback of the contact with another name, shared
+						sharedContacts.insert(contact);
+					}
 					continue;
 				}
 				// contacts 1001-2000 are the contacts 1-1000 of bus 1 and so on
@@ -1298,6 +1620,7 @@ namespace Import
 		}
 		PlanTracks(entries);
 		AssignSignalsToTracks();
+		LinkSharedFeedbackTracks();
 		ChooseFeedbackTracks(result);
 		if (options.tracks)
 		{
@@ -1764,7 +2087,7 @@ namespace Import
 							track.rotation = DataModel::LayoutItem::Rotation0;
 							break;
 					}
-					track.name = "Track " + to_string(entry.x) + "/" + to_string(entry.y);
+					track.name = prefix + "Track " + to_string(entry.x) + "/" + to_string(entry.y);
 					track.type = DataModel::TrackTypeTurn;
 					trackCells[position] = plannedTracks.size();
 					plannedTracks.push_back(track);
@@ -1804,7 +2127,7 @@ namespace Import
 			{
 				auto block = blocks.find(entry.contact);
 				const string blockName = block == blocks.end() ? "" : block->second.name;
-				track.name = "Block RM " + to_string(entry.contact) + (blockName.empty() ? "" : " " + blockName)
+				track.name = prefix + "Block RM " + to_string(entry.contact) + (blockName.empty() ? "" : " " + blockName)
 					+ " (" + to_string(entry.x) + "/" + to_string(entry.y) + ")";
 				// a longer name would be cut off in the layout
 				static const size_t charactersPerCell = 5;
@@ -1816,7 +2139,7 @@ namespace Import
 			}
 			else
 			{
-				track.name = "Track " + to_string(entry.x) + "/" + to_string(entry.y);
+				track.name = prefix + "Track " + to_string(entry.x) + "/" + to_string(entry.y);
 			}
 			plannedTracks.push_back(track);
 		}
@@ -1917,7 +2240,8 @@ namespace Import
 		string linked;
 		for (auto& contact : contactTracks)
 		{
-			if (contact.second.size() < 2)
+			// the block of a shared contact is the existing track
+			if (contact.second.size() < 2 || sharedContactTracks.count(contact.first))
 			{
 				continue;
 			}
@@ -1971,7 +2295,7 @@ namespace Import
 		if (track.contact > 0 && (feedbackTrack == feedbackTracks.end() || feedbackTrack->second == track.name))
 		{
 			const map<string,DataModel::Feedback*> existing = manager.FeedbackListByName();
-			auto feedback = existing.find("RM " + to_string(track.contact));
+			auto feedback = existing.find(FeedbackName(track.contact));
 			if (feedback != existing.end())
 			{
 				feedbacks.push_back(new DataModel::Relation(&manager,
@@ -1987,7 +2311,8 @@ namespace Import
 			for (auto& signalName : track.signals)
 			{
 				auto signal = existing.find(signalName);
-				if (signal == existing.end())
+				// a shared signal stays at the track of the existing layout
+				if (signal == existing.end() || sharedItemNames.count(signalName))
 				{
 					continue;
 				}
@@ -2000,7 +2325,7 @@ namespace Import
 		string saveResult;
 		if (!manager.TrackSave(TrackNone, track.name, !track.displayName.empty(), track.displayName,
 			static_cast<DataModel::LayoutItem::LayoutPosition>(track.x), static_cast<DataModel::LayoutItem::LayoutPosition>(track.y),
-			LayerUndeletable, track.length, track.rotation, track.type, TrackNone, feedbacks, signals,
+			layer, track.length, track.rotation, track.type, TrackNone, feedbacks, signals,
 			DataModel::SelectRouteSystemDefault, true, false, saveResult))
 		{
 			for (auto relation : feedbacks)
@@ -2057,7 +2382,7 @@ namespace Import
 					c = '-';
 				}
 			}
-			route.name = description.empty() ? "Route " + idText : idText + " " + description;
+			route.name = prefix + (description.empty() ? "Route " + idText : idText + " " + description);
 			// Win-Digipet allows several routes with the same text (alternative ways)
 			const string baseName = route.name;
 			for (unsigned int number = 2; usedRouteNames.count(route.name); ++number)
@@ -2065,8 +2390,18 @@ namespace Import
 				route.name = baseName + " (" + to_string(number) + ")";
 			}
 			usedRouteNames.insert(route.name);
-			route.startContact = table.GetInt(row, "StartK");
-			route.destinationContact = table.GetInt(row, "ZielK");
+			if (table.ColumnIndex("StartK") >= 0)
+			{
+				route.startContact = table.GetInt(row, "StartK");
+				route.destinationContact = table.GetInt(row, "ZielK");
+			}
+			else
+			{
+				// Win-Digipet 2021 has no columns StartK and ZielK: txtStartZiel is "FS<route>/<start contact>/<destination contact>/..."
+				const vector<string> startDestination = Split(table.Get(row, "txtStartZiel"), '/');
+				route.startContact = startDestination.size() > 2 ? ToInt(startDestination[1]) : 0;
+				route.destinationContact = startDestination.size() > 2 ? ToInt(startDestination[2]) : 0;
+			}
 			const vector<string> brake = Split(table.Get(row, "txtBrems"), '/');
 			route.reducedContact = brake.empty() ? 0 : ToInt(brake[0]);
 			// Felder: type/contact/x/y/drawing/state/start flag/symbol number, separated by '#'
@@ -2207,6 +2542,39 @@ namespace Import
 			const std::pair<int,CellPosition> current = *queue.begin();
 			queue.erase(queue.begin());
 			const unsigned int currentSides = SearchSides(current.second);
+			// jump connections of the track plan: the track continues at another cell
+			for (auto& direction : Directions)
+			{
+				auto range = jumps.equal_range(std::make_pair(current.second, direction.side));
+				for (auto jump = range.first; jump != range.second; ++jump)
+				{
+					const CellPosition& target = jump->second;
+					if (!grid.count(target) && !trackCells.count(target))
+					{
+						continue;
+					}
+					if (blocked)
+					{
+						auto targetTrack = trackCells.find(target);
+						if (targetTrack != trackCells.end() && &plannedTracks[targetTrack->second] == blocked)
+						{
+							continue;
+						}
+					}
+					const int distance = current.first + (routeCells.count(target) ? RouteCost : GapCost);
+					auto known = distances.find(target);
+					if (known != distances.end())
+					{
+						if (known->second <= distance)
+						{
+							continue;
+						}
+						queue.erase(std::make_pair(known->second, target));
+					}
+					distances[target] = distance;
+					queue.insert(std::make_pair(distance, target));
+				}
+			}
 			for (auto& direction : Directions)
 			{
 				if (!(currentSides & direction.side))
@@ -2358,14 +2726,22 @@ namespace Import
 
 	bool WinDigipetImport::FindBlocks(const RouteData& route, TrackID& fromTrack, Orientation& fromOrientation,
 		TrackID& toTrack, Orientation& toOrientation, set<string>& behindTracks,
-		map<string,Orientation>& trackOrientations, bool& reverses) const
+		map<string,Orientation>& trackOrientations, bool& reverses, string& reason) const
 	{
 		reverses = false;
+		reason.clear();
 		const set<CellPosition> routeCells = RouteCells(route);
 		const PlannedTrack* from = RouteBlock(route.startContact, routeCells);
 		const PlannedTrack* to = RouteBlock(route.destinationContact, routeCells);
-		if (!from || !to || from == to)
+		if (!from || !to)
 		{
+			reason = string("no straight track with contact RM ") + to_string(!from ? route.startContact : route.destinationContact) + " in the track plan";
+			return false;
+		}
+		if (from == to)
+		{
+			reason = "start contact RM " + to_string(route.startContact) + " and destination contact RM " + to_string(route.destinationContact)
+				+ " lie on the same track " + from->name;
 			return false;
 		}
 		bool fromAfter;
@@ -2374,6 +2750,7 @@ namespace Import
 		const map<CellPosition,int> toDistances = RouteDistances(*to, routeCells);
 		if (!TrackSide(*from, toDistances, fromAfter) || !TrackSide(*to, fromDistances, toAfter))
 		{
+			reason = "no track connection from " + from->name + " to " + to->name + " in the track plan";
 			return false;
 		}
 		// tracks of the route that can only be reached through the destination (or start) block lie behind it
@@ -2424,10 +2801,14 @@ namespace Import
 			}
 		}
 		const map<string,TrackID> tracks = manager.TrackListIdByName();
-		auto fromId = tracks.find(from->name);
-		auto toId = tracks.find(to->name);
+		// the block of a shared contact is the existing track
+		auto fromShared = sharedContactTracks.find(from->contact);
+		auto toShared = sharedContactTracks.find(to->contact);
+		auto fromId = tracks.find(fromShared == sharedContactTracks.end() ? from->name : fromShared->second);
+		auto toId = tracks.find(toShared == sharedContactTracks.end() ? to->name : toShared->second);
 		if (fromId == tracks.end() || toId == tracks.end())
 		{
+			reason = "block track " + (fromId == tracks.end() ? from->name : to->name) + " was not created";
 			return false;
 		}
 		fromTrack = fromId->second;
@@ -2495,10 +2876,11 @@ namespace Import
 			set<string> behindTracks;
 			map<string,Orientation> trackOrientations;
 			bool reverses = false;
+			string reason;
 			RouteData first;
 			RouteData second;
 			if (route.cells.empty()
-				|| FindBlocks(route, fromTrack, fromOrientation, toTrack, toOrientation, behindTracks, trackOrientations, reverses)
+				|| FindBlocks(route, fromTrack, fromOrientation, toTrack, toOrientation, behindTracks, trackOrientations, reverses, reason)
 				|| !reverses
 				|| !RoutePart(route, route.startContact, route.reducedContact, first)
 				|| !RoutePart(route, route.reducedContact, route.destinationContact, second))
@@ -2581,7 +2963,7 @@ namespace Import
 				routeProfiles[routeId] = profile;
 			}
 			WdpProfile wdpProfile;
-			wdpProfile.name = name;
+			wdpProfile.name = prefix + name;
 			wdpProfile.routeId = routeId;
 			wdpProfile.locoId = locoId;
 			wdpProfile.locoText = Trim(table.Get(row, "P_Lok_Text"));
@@ -2628,7 +3010,8 @@ namespace Import
 			set<string> behindTracks;
 			map<string,Orientation> trackOrientations;
 			bool reverses = false;
-			const bool automode = FindBlocks(route, fromTrack, fromOrientation, toTrack, toOrientation, behindTracks, trackOrientations, reverses);
+			string blockReason;
+			const bool automode = FindBlocks(route, fromTrack, fromOrientation, toTrack, toOrientation, behindTracks, trackOrientations, reverses, blockReason);
 
 			typedef std::pair<DataModel::ObjectIdentifier,DataModel::Relation::Data> StateOfObject;
 			vector<StateOfObject> switchStates;
@@ -2773,14 +3156,14 @@ namespace Import
 
 			FeedbackID feedbackStop = FeedbackNone;
 			FeedbackID feedbackReduced = FeedbackNone;
-			auto feedback = feedbacks.find("RM " + to_string(route.destinationContact));
+			auto feedback = feedbacks.find(FeedbackName(route.destinationContact));
 			if (feedback != feedbacks.end())
 			{
 				feedbackStop = feedback->second->GetID();
 			}
 			if (route.reducedContact > 0 && route.reducedContact != route.destinationContact)
 			{
-				feedback = feedbacks.find("RM " + to_string(route.reducedContact));
+				feedback = feedbacks.find(FeedbackName(route.reducedContact));
 				if (feedback != feedbacks.end())
 				{
 					feedbackReduced = feedback->second->GetID();
@@ -2807,7 +3190,7 @@ namespace Import
 				bool stopSet = false;
 				for (auto& event : profile->second)
 				{
-					const string feedbackName = "RM " + to_string(event.contact);
+					const string feedbackName = FeedbackName(event.contact);
 					auto eventFeedback = feedbacks.find(feedbackName);
 					const FeedbackID eventFeedbackId = eventFeedback == feedbacks.end() ? FeedbackNone : eventFeedback->second->GetID();
 					const Delay eventDelay = event.delay;
@@ -2896,7 +3279,7 @@ namespace Import
 			string saveResult;
 			if (!manager.RouteSave(RouteNone, route.name, DataModel::Route::DefaultDelay, DataModel::Route::PushpullTypeBoth,
 				route.propulsion, trainType, 0, maxTrainLength, relationsAtLock, noRelations, noRelations,
-				DataModel::LayoutItem::VisibleNo, 0, 0, LayerUndeletable,
+				DataModel::LayoutItem::VisibleNo, 0, 0, layer,
 				(automode && feedbackStop != FeedbackNone) ? AutomodeYes : AutomodeNo,
 				fromTrack, fromOrientation, toTrack, toOrientation, speed,
 				feedbackReduced, reducedDelay, feedbackCreep, creepDelay, feedbackStop, stopDelay, FeedbackNone, 0, RouteNone, saveResult))
@@ -2932,7 +3315,8 @@ namespace Import
 			}
 			else if (!automode)
 			{
-				result.checks.push_back("Route " + route.name + ": start or destination block not found, created without automode");
+				result.checks.push_back("Route " + route.name + ": start or destination block not found"
+					+ (blockReason.empty() ? string() : " (" + blockReason + ")") + ", created without automode");
 			}
 			if (!complete)
 			{
@@ -3151,6 +3535,7 @@ namespace Import
 			{
 				name = "Journey " + table.Get(row, "ZF_ID");
 			}
+			name = prefix + name;
 			journeyNames[ToInt(table.Get(row, "ZF_ID"))] = name;
 			if (existingJourneys.count(name))
 			{
@@ -3505,7 +3890,7 @@ namespace Import
 	}
 
 	bool WinDigipetImport::TimetableConditions(const vector<TimetableLine::ConditionNode>& nodes, const TimetableLine::ConditionNode& node, const bool negated,
-		const map<int,set<TrackID>>& tracks, const map<string,DataModel::Feedback*>& feedbacks, ConditionGroups& groups)
+		const map<int,set<TrackID>>& tracks, const map<string,DataModel::Feedback*>& feedbacks, ConditionGroups& groups) const
 	{
 		using DataModel::Timetable;
 		const size_t maxGroups = 32;
@@ -3619,7 +4004,7 @@ namespace Import
 				{
 					return false;
 				}
-				auto feedback = feedbacks.find("RM " + to_string(ToInt(fields[0])));
+				auto feedback = feedbacks.find(FeedbackName(ToInt(fields[0])));
 				if (feedback == feedbacks.end())
 				{
 					return false;
@@ -3839,8 +4224,9 @@ namespace Import
 		}
 	}
 
-	bool WinDigipetImport::ImportTimetable(const string& name, const vector<const vector<TimetableLine>*>& files, Result& result)
+	bool WinDigipetImport::ImportTimetable(const string& fileName, const vector<const vector<TimetableLine>*>& files, Result& result)
 	{
+		const string name = prefix + fileName;
 		const string timetableText = "Timetable " + name;
 		if (manager.TimetableListByName().count(name))
 		{
@@ -4349,6 +4735,7 @@ namespace Import
 			for (auto& wdpEvent : wdpEvents)
 			{
 				const string contactText = "RM " + to_string(wdpEvent.contact);
+				const string feedbackName = FeedbackName(wdpEvent.contact);
 				DataModel::Profile::Event event;
 				if (wdpEvent.contact == 0 || (startContact != routeStartContacts.end() && wdpEvent.contact == startContact->second))
 				{
@@ -4356,7 +4743,7 @@ namespace Import
 				}
 				else
 				{
-					auto feedback = feedbacks.find(contactText);
+					auto feedback = feedbacks.find(feedbackName);
 					if (feedback == feedbacks.end())
 					{
 						notImported += (notImported.empty() ? "" : ", ") + contactText + " (feedback not found)";
@@ -4541,13 +4928,14 @@ namespace Import
 		const map<string,DataModel::Macro*> existingMacros = manager.MacroListByName();
 		for (size_t row = 0; row < table.rows.size(); ++row)
 		{
-			const string name = Trim(table.Get(row, "Profil_Text"));
+			const string macroText = Trim(table.Get(row, "Profil_Text"));
 			const string events = Trim(table.Get(row, "Profil_Events"));
 			// "!Neues Makro !" is the template of Win-Digipet, "*" a placeholder
-			if (name.empty() || name == "*" || name == "!Neues Makro !" || events.empty())
+			if (macroText.empty() || macroText == "*" || macroText == "!Neues Makro !" || events.empty())
 			{
 				continue;
 			}
+			const string name = prefix + macroText;
 			if (existingMacros.count(name))
 			{
 				++result.skipped;
@@ -4612,14 +5000,19 @@ namespace Import
 		}
 	}
 
-	void WinDigipetImport::CreateSwitch(const PlanEntry& entry, const string& name, const Address address,
+	string WinDigipetImport::CreateSwitch(const PlanEntry& entry, const string& name, const Address address,
 		const bool threeWay, const Options& options, Result& result)
 	{
 		if (manager.SwitchConfigByName().count(name))
 		{
 			result.messages.push_back("Switch " + name + " skipped: already exists");
 			++result.skipped;
-			return;
+			return name;
+		}
+		const string shared = SharedItem(ObjectTypeSwitch, address, name, entry);
+		if (!shared.empty())
+		{
+			return shared;
 		}
 		unsigned int entrySide;
 		unsigned int branchSide;
@@ -4631,24 +5024,30 @@ namespace Import
 			: (leftOfTravel.at(Opposite(entrySide)) == branchSide ? DataModel::SwitchTypeLeft : DataModel::SwitchTypeRight);
 		string saveResult;
 		if (!manager.SwitchSave(SwitchNone, name, static_cast<DataModel::LayoutItem::LayoutPosition>(entry.x),
-			static_cast<DataModel::LayoutItem::LayoutPosition>(entry.y), LayerUndeletable, RotationForEntrySide(entrySide),
+			static_cast<DataModel::LayoutItem::LayoutPosition>(entry.y), layer, RotationForEntrySide(entrySide),
 			options.controlId, "", accessoryProtocol, address, AddressNone, type, DataModel::DefaultAccessoryPulseDuration, false, saveResult))
 		{
 			result.messages.push_back("Switch " + name + ": " + saveResult);
 			++result.skipped;
-			return;
+			return name;
 		}
 		++result.switchesCreated;
+		return name;
 	}
 
 	string WinDigipetImport::CreateSignal(const PlanEntry& entry, const string& uniqueName, const DataModel::AccessoryType type, const Options& options, Result& result)
 	{
-		const string name = entry.name.empty() ? "Signal " + to_string(entry.address1) : uniqueName;
+		const string name = entry.name.empty() ? prefix + "Signal " + to_string(entry.address1) : uniqueName;
 		if (manager.SignalConfigByName().count(name))
 		{
 			result.messages.push_back("Signal " + name + " skipped: already exists");
 			++result.skipped;
 			return name;
+		}
+		const string shared = SharedItem(ObjectTypeSignal, static_cast<Address>(entry.address1), name, entry);
+		if (!shared.empty())
+		{
+			return shared;
 		}
 		map<DataModel::AccessoryState,DataModel::AddressOffset> offsets;
 		offsets[DataModel::SignalStateStop] = 0;
@@ -4664,7 +5063,7 @@ namespace Import
 		const unsigned int travel = horizontal ? (even ? SideEast : SideWest) : (even ? SideNorth : SideSouth);
 		string saveResult;
 		if (!manager.SignalSave(SignalNone, name, static_cast<DataModel::LayoutItem::LayoutPosition>(entry.x),
-			static_cast<DataModel::LayoutItem::LayoutPosition>(entry.y), LayerUndeletable, DataModel::LayoutItem::Height1,
+			static_cast<DataModel::LayoutItem::LayoutPosition>(entry.y), layer, DataModel::LayoutItem::Height1,
 			RotationForEntrySide(Opposite(travel)), options.controlId, "", accessoryProtocol, static_cast<Address>(entry.address1),
 			AddressNone, type, offsets, DataModel::DefaultAccessoryPulseDuration, false, saveResult))
 		{
@@ -4709,7 +5108,7 @@ namespace Import
 		const map<string,DataModel::Turntable*> existing = manager.TurntableListByName();
 		for (auto& turntable : connections)
 		{
-			const string& name = turntable.first;
+			const string name = prefix + turntable.first;
 			vector<const PlanEntry*>& list = turntable.second;
 			// Win-Digipet switches a connection with address and port: the first connection of an address is red, the second green
 			std::stable_sort(list.begin(), list.end(), [](const PlanEntry* a, const PlanEntry* b) { return a->address1 < b->address1; });
@@ -4736,7 +5135,7 @@ namespace Import
 			{
 				string saveResult;
 				if (!manager.TurntableSave(TurntableNone, name, static_cast<DataModel::LayoutItem::LayoutPosition>(list.front()->x),
-					static_cast<DataModel::LayoutItem::LayoutPosition>(list.front()->y), LayerUndeletable, DataModel::LayoutItem::Width1,
+					static_cast<DataModel::LayoutItem::LayoutPosition>(list.front()->y), layer, DataModel::LayoutItem::Width1,
 					options.controlId, accessoryProtocol, static_cast<Address>(firstAddress), static_cast<unsigned char>(maxPosition),
 					DataModel::Turntable::DefaultTurnDuration, DataModel::DefaultAccessoryPulseDuration, saveResult))
 				{
@@ -4783,19 +5182,24 @@ namespace Import
 
 	string WinDigipetImport::CreateAccessory(const PlanEntry& entry, const string& uniqueName, const CellPosition& position, const Options& options, Result& result)
 	{
-		const string name = entry.name.empty() ? "Accessory " + to_string(entry.address1) : uniqueName;
+		const string name = entry.name.empty() ? prefix + "Accessory " + to_string(entry.address1) : uniqueName;
 		if (manager.AccessoryConfigByName().count(name))
 		{
 			result.messages.push_back("Accessory " + name + " skipped: already exists");
 			++result.skipped;
 			return name;
 		}
+		const string shared = SharedItem(ObjectTypeAccessory, static_cast<Address>(entry.address1), name, entry);
+		if (!shared.empty())
+		{
+			return shared;
+		}
 		const string lowerName = ToLower(name);
 		const DataModel::AccessoryType type = (Contains(lowerName, "licht") || Contains(lowerName, "beleucht"))
 			? DataModel::AccessoryTypeLight : DataModel::AccessoryTypeDefault;
 		string saveResult;
 		if (!manager.AccessorySave(AccessoryNone, name, static_cast<DataModel::LayoutItem::LayoutPosition>(position.first),
-			static_cast<DataModel::LayoutItem::LayoutPosition>(position.second), LayerUndeletable, DataModel::LayoutItem::Rotation0,
+			static_cast<DataModel::LayoutItem::LayoutPosition>(position.second), layer, DataModel::LayoutItem::Rotation0,
 			options.controlId, "", accessoryProtocol, static_cast<Address>(entry.address1), AddressPortRed, AddressNone,
 			type, DataModel::DefaultAccessoryPulseDuration, false, saveResult))
 		{

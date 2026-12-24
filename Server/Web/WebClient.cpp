@@ -3989,6 +3989,9 @@ namespace Server { namespace Web
 		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("feedbacks", Languages::TextWdpImportFeedbacks, "feedbacks", true));
 		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("tracks", Languages::TextWdpImportTracks, "tracks", true));
 		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("routes", Languages::TextWdpImportRoutes, "routes", true));
+		formContent.AddChildTag(HtmlTagSelectWithLabel("layer", Languages::TextWdpImportLayer, manager.LayerListByName(), LayerUndeletable));
+		formContent.AddChildTag(HtmlTagInputTextWithLabel("prefix", Languages::TextWdpImportPrefix, ""));
+		formContent.AddChildTag(HtmlTagInputCheckboxWithLabel("share", Languages::TextWdpImportShare, "share", true));
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(formContent));
 		content.AddChildTag(HtmlTagButtonCancel());
 		content.AddChildTag(HtmlTagButtonOK());
@@ -4010,6 +4013,9 @@ namespace Server { namespace Web
 		options.feedbacks = Utils::Utils::GetBoolMapEntry(arguments, "feedbacks", false);
 		options.tracks = Utils::Utils::GetBoolMapEntry(arguments, "tracks", false);
 		options.routes = Utils::Utils::GetBoolMapEntry(arguments, "routes", false);
+		options.layer = Utils::Utils::GetIntegerMapEntry(arguments, "layer", LayerUndeletable);
+		options.namePrefix = Utils::Utils::GetStringMapEntry(arguments, "prefix");
+		options.shareExisting = Utils::Utils::GetBoolMapEntry(arguments, "share", false);
 		Import::WinDigipetImport::Result result;
 		Import::WinDigipetImport importer(manager);
 		const bool ok = importer.Import(postFile, options, result);

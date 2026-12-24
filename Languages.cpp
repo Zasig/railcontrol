@@ -1163,6 +1163,9 @@ const char* Languages::languages[MaxTexts][MaxLanguages] =
 /* TextWdpImportRoutes */ { "Import routes", "Fahrstraßen importieren", "Importar itinerarios" },
 /* TextWdpImportReport */ { "Win-Digipet import report", "Win-Digipet Importbericht", "Informe de importación de Win-Digipet" },
 /* TextWdpImportReportLink */ { "Show report: {0} items to check, {1} not imported", "Bericht anzeigen: {0} Punkte prüfen, {1} nicht importiert", "Mostrar informe: {0} puntos a comprobar, {1} no importados" },
+/* TextWdpImportLayer */ { "Layer of the track layout", "Ebene des Gleisplans", "Capa del plano de vías" },
+/* TextWdpImportPrefix */ { "Name prefix (for a second project)", "Namenspräfix (für ein zweites Projekt)", "Prefijo de nombre (para un segundo proyecto)" },
+/* TextWdpImportShare */ { "Use existing switches, signals and feedbacks with the same address", "Vorhandene Weichen, Signale und Rückmelder mit gleicher Adresse mitbenutzen", "Usar desvíos, señales y retroalimentaciones existentes con la misma dirección" },
 /* TextWagonSavedImageNotScaled */ { "Wagon {0} saved. The image could not be scaled. No working installation of ImageMagick or ffmpeg found.", "Wagen {0} gespeichert. Das Bild konnte nicht skaliert werden. Keine funktionierende Installation von ImageMagick oder ffmpeg gefunden.", "Vagón {0} guardado. No se pudo escalar la imagen. No se encontró ninguna instalación funcional de ImageMagick o ffmpeg." },
 // /* Text */ { "", "", "" },
 };

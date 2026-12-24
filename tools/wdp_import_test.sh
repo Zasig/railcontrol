@@ -27,8 +27,10 @@ instance_pid() {
 	dir=$(cd "$DIR" && pwd -P)
 	for p in /proc/[0-9]*; do
 		case $(readlink "$p/exe" 2>/dev/null) in */railcontrol|*/railcontrol.exe) ;; *) continue ;; esac
-		[ "$(readlink "$p/cwd" 2>/dev/null)" = "$dir" ] && { echo "${p#/proc/}"; return; }
+		[ "$(readlink "$p/cwd" 2>/dev/null)" = "$dir" ] && { echo "${p#/proc/}"; return 0; }
 	done
+	# no instance in DIR, also when an instance in another directory was checked last (set -e)
+	return 0
 }
 
 # waits until the process has ended, the port is closed before the database is written
