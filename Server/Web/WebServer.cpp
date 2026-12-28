@@ -110,13 +110,17 @@ namespace Server { namespace Web
 
 	void WebServer::LogBrowserInfo(const std::string& webserveraddress, const unsigned short port)
 	{
-		static const string Http("\n   http://");
-		static const string Port(to_string(port));
+		static const string Http("http://");
+		static const string Indent("\n   ");
+		const string Port(to_string(port));
 
-		string localhostInfo(Http);
-		localhostInfo += "localhost:" + Port + "/";
+		const string localhostUrl(Http + "localhost:" + Port + "/");
+		const string localhostInfo(Indent + localhostUrl);
 		string ipv4Info;
 		string ipv6Info;
+
+		// only URLs that do not belong to localhost are offered for the QR code
+		browserUrls.clear();
 
 		struct ifaddrs* ifAddrStruct = nullptr;
 		struct ifaddrs* ifa = nullptr;
@@ -145,15 +149,27 @@ namespace Server { namespace Web
 					{
 						continue;
 					}
-					ipv4Info += Http + addressBuffer + ":" + Port + "/";
+					const string url(Http + addressBuffer + ":" + Port + "/");
+					ipv4Info += Indent + url;
+					// loopback addresses (127.0.0.0/8) belong to localhost
+					if (address.substr(0, 4).compare("127.") != 0)
+					{
+						browserUrls[url] = url;
+					}
 				}
 				else if (ifa->ifa_addr->sa_family == AF_INET6)
 				{
 					// is a valid IP6 Address
-					void* tmpAddrPtr = &((struct sockaddr_in6*) ifa->ifa_addr)->sin6_addr;
+					const struct in6_addr* addr6 = &((struct sockaddr_in6*) ifa->ifa_addr)->sin6_addr;
 					char addressBuffer[INET6_ADDRSTRLEN];
-					inet_ntop(AF_INET6, tmpAddrPtr, addressBuffer, INET6_ADDRSTRLEN);
-					ipv6Info += Http + "[" + addressBuffer + "]:" + Port + "/";
+					inet_ntop(AF_INET6, addr6, addressBuffer, INET6_ADDRSTRLEN);
+					const string url(Http + "[" + addressBuffer + "]:" + Port + "/");
+					ipv6Info += Indent + url;
+					// loopback address (::1) belongs to localhost
+					if (!IN6_IS_ADDR_LOOPBACK(addr6))
+					{
+						browserUrls[url] = url;
+					}
 				}
 			}
 		}
@@ -164,7 +180,6 @@ namespace Server { namespace Web
 		}
 
 		logger->Info(Languages::TextBrowserInfo, localhostInfo, ipv4Info, ipv6Info);
-
 	}
 
 	void WebServer::Work(Network::TcpConnection* connection)
@@ -370,6 +385,16 @@ namespace Server { namespace Web
 			+ ";orientation=" + orientationText
 			+ ";loconame=" + locoName
 			+ ";tooltip=" + toolTip);
+
+		// signals assigned to this track are highlighted the same way as the track
+		const string signalStateArguments = ";occupied=" + occupiedText
+			+ ";reserved=" + reservedText
+			+ ";blocked=" + blockedText
+			+ ";orientation=" + orientationText;
+		for (const DataModel::Relation* const signalRelation : track->GetSignals())
+		{
+			AddUpdate("trackstate;signal=" + to_string(signalRelation->ObjectID2()) + signalStateArguments);
+		}
 
 		if (track->GetMain())
 		{

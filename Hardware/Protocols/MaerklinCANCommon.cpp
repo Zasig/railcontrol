@@ -331,7 +331,7 @@ namespace Hardware { namespace Protocols
 		}
 		else if (protocol == ProtocolMultipleUnit)
 		{
-			localID |= 0x2000;
+			localID |= 0x2C00;
 		}
 		// else expect PROTOCOL_MM2: do nothing
 		Utils::Integer::IntToDataBigEndian(localID, buffer + 5);
@@ -460,6 +460,7 @@ namespace Hardware { namespace Protocols
 		Address addressInternal = address;
 		Protocol protocol = ProtocolNone;
 		unsigned char controlFlags = 0;
+		bool accessory = false;
 		switch (mode)
 		{
 			case ProgramModeMm:
@@ -486,6 +487,13 @@ namespace Hardware { namespace Protocols
 				controlFlags = 1 << 7;
 				break;
 
+			case ProgramModeDccPomAccessory:
+				logger->Info(Languages::TextProgramDccPomAccessoryWrite, address, cv, value);
+				protocol = ProtocolDCC;
+				controlFlags = 1 << 7;
+				accessory = true;
+				break;
+
 			case ProgramModeMfx:
 				logger->Info(Languages::TextProgramMfxWrite, address, cv & 0x3FF, cv >> 10, value);
 				protocol = ProtocolMFX;
@@ -497,7 +505,14 @@ namespace Hardware { namespace Protocols
 		}
 		unsigned char buffer[CANCommandBufferLength];
 		CreateCommandHeader(buffer, CanCommandWriteConfig, CanResponseCommand, 8);
-		CreateLocalIDLoco(buffer, protocol, addressInternal);
+		if (accessory)
+		{
+			CreateLocalIDAccessory(buffer, protocol, addressInternal);
+		}
+		else
+		{
+			CreateLocalIDLoco(buffer, protocol, addressInternal);
+		}
 		Utils::Integer::ShortToDataBigEndian(cv, buffer + 9);
 		buffer[11] = value;
 		buffer[12] = controlFlags;

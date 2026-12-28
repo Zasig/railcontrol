@@ -26,23 +26,23 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/Journey.h"
 #include "Manager.h"
 #include "Server/Web/HtmlTag.h"
+#include "Server/Web/WebClientBase.h"
 
 namespace Server { namespace Web
 {
-	class WebClient;
-
-	class WebClientJourney
+	class WebClientJourney : public WebClientBase
 	{
 		public:
 			WebClientJourney() = delete;
 			WebClientJourney(const WebClientJourney&) = delete;
 			WebClientJourney& operator=(const WebClientJourney&) = delete;
 
-			inline WebClientJourney(Manager& manager, WebClient& client)
-			:	manager(manager),
-				client(client)
+			inline WebClientJourney(Manager& manager, WebClientReply& client, Logger::Logger* logger)
+			:	WebClientBase(manager, client, logger)
 			{
 			}
+
+			void RegisterCommands(WebClientCommands& commands) override;
 
 			void HandleJourneyEdit(const std::map<std::string,std::string>& arguments);
 			void HandleJourneySave(const std::map<std::string,std::string>& arguments);
@@ -60,8 +60,5 @@ namespace Server { namespace Web
 			HtmlTag HtmlTagStage(const unsigned int number, const DataModel::Journey::Stage& stage) const;
 			HtmlTag HtmlTagStop(const unsigned int number, const TrackID trackID, const Pause time) const;
 			static HtmlTag HtmlTagDeleteRowButton(const std::string& name);
-
-			Manager& manager;
-			WebClient& client;
 	};
 }} // namespace Server::Web

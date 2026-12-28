@@ -2,7 +2,7 @@
 On the main screen one can open the configuration of the switches with the icon ![](../menu_switch.png).
 
 ## Basic data
-![](switches_basics_en.png)
+![](switchedit_main_en.png)
 
 ### Name
 Every switch requires a unique name. If there is no name RailControl chooses a name for you and if the name is not unique it will be prefixed with a number to make it unique.
@@ -25,6 +25,9 @@ Double crossing switches with two motors have to be configured as two seperate s
 ### Control
 If more than one control is configured by RailControl, the control that controls the switch has to be selected. Otherwise the selection is not shown at all. If there is only one control configured the field is not visible.
 
+### Name in control's database
+This field is only visible if the control has its own database of accessories (e.g. ESU ECoS, Märklin CS1) and RailControl has read it. The switch of the control's database can be selected here to link it with this switch.
+
 ### Protocol
 If the control supports more than one digital protocol, the protocol that is used by the switch has to be selected. If the control only supports one protocol the field is not visible.
 
@@ -37,8 +40,11 @@ The accessories have to be turned on and after the effective switching turned of
 ### Inverted
 If an accessory is connected inverted to the decoder, RailControl can invert them virtually again.
 
+### Z21 Server Address
+This field is only visible if the Z21 server is enabled in railcontrol.conf (`z21server = true`). Z21 clients like the Z21 app or the WLANmaus switch the switch with this address. It can differ from the digital address. If 0 is entered, the digital address is used.
+
 ## Position
-![](switches_position_en.png)
+![](switchedit_position_en.png)
 
 ### Position X
 The position of the element in squares from the left of the track diagram. Counting starts at zero. If an element is bigger then one square the square at the top left is relevant for the counting.
@@ -46,9 +52,13 @@ The position of the element in squares from the left of the track diagram. Count
 ### Position Y
 The position of the element in squares from the top of the track diagram. Counting starts at zero. If an element is bigger then one square the square at the top left is relevant for the counting.
 
+Elements can be moved in the layout by dragging them with the mouse while the Ctrl key (Cmd on macOS) is pressed. Ctrl+click selects or unselects an element. Dragging with the Ctrl key pressed on an empty area of the layout draws a rectangle; all elements whose center lies inside it are added to the selection. If a selected element is dragged, all selected elements are moved together. If one of the elements would overlap another element, nothing is moved. Esc or a click on an empty area of the layout clears the selection.
+
 ### Layer
 The layer the element should be visible on.
 
 ### Rotation
 The elements can be rotated in steps of 90 degrees.
+
+Elements can be rotated in the layout by clicking on them while the Shift key is pressed.
 

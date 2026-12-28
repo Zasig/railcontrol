@@ -19,10 +19,10 @@ When a Counter has reached its Maximum, respectively Minimum value, a Route gets
 Every Counter requires a unique name. If there is no name RailControl chooses a name for you and if the name is not unique it will be suffixed with a number to make it unique.
 
 ### Maximum
-The highest value the Counter may reach. Once the Maximum is reached, the reservation of a Route is blocked which tries to further increment the Counter. The range of value is positive including zero.
+The highest value the Counter may reach. Once the Maximum is reached, the reservation of a Route is blocked which tries to further increment the Counter. The range of value is positive including zero (0 to 255).
 
 ### Minimum
-The lowest value the Counter may reach. Once the Minimum is reached, the reservation of a Route is blocked which tries to further decrement the Counter. The range of value is negative including zero. 
+The lowest value the Counter may reach. Once the Minimum is reached, the reservation of a Route is blocked which tries to further decrement the Counter. The range of value is negative including zero (-255 to 0). 
 
 ## Position
 ![](counter_position_en.png)
@@ -35,9 +35,13 @@ The position of the counter in squares from the left of the track diagram. Coun
 ### Position Y
 The position of the counter in squares from the top of the track diagram. Counting starts at zero.
 
+Elements can be moved in the layout by dragging them with the mouse while the Ctrl key (Cmd on macOS) is pressed. Ctrl+click selects or unselects an element. Dragging with the Ctrl key pressed on an empty area of the layout draws a rectangle; all elements whose center lies inside it are added to the selection. If a selected element is dragged, all selected elements are moved together. If one of the elements would overlap another element, nothing is moved. Esc or a click on an empty area of the layout clears the selection.
+
 ### Layer
 The layer the element should be visible on.
 
 ### Rotation
 The Counter track can be rotated in steps of 90 degrees.
+
+Elements can be rotated in the layout by clicking on them while the Shift key is pressed.
 

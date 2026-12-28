@@ -204,6 +204,13 @@ namespace Storage
 				sqlite.Sync();
 			}
 
+			inline bool Export(std::string& dump)
+			{
+				// no transaction must be running while exporting
+				std::lock_guard<std::mutex> guard(transactionMutex);
+				return sqlite.ExportDump(dump);
+			}
+
 		private:
 			void SaveRelations(const std::vector<DataModel::Relation*> relations);
 			std::vector<DataModel::Relation*> RelationsFrom(const DataModel::Relation::RelationType type, const ObjectID objectID);

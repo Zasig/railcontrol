@@ -1,7 +1,7 @@
 # Configuration of Tracks
 On the main screen one can open the configuration of the tracks with the icon ![](../menu_track.png).
 
-On the layout the tracks are very important elements. With the track elements the layout of the model railway can be designed. The tracks are also very important for the automatic operation, because all routs start or end at a track or a signal.
+On the layout the tracks are very important elements. With the track elements the layout of the model railway can be designed. The tracks are also very important for the automatic operation, because all routs start or end at a track.
 
 ## Basic data
 ![](tracks_basics_en.png)
@@ -29,6 +29,8 @@ Crossing right: Symbolizes a simple crossing without switches. One track is stra
 
 Crossing symmetric: Symbolizes a simple crossing without switches. One track is rotated 45 degrees to the left and the other is rotated 45 degrees to the right.
 
+The type of a track can be changed in the layout with Ctrl+Shift+click (next type) and Ctrl+Alt+Shift+click (previous type). On macOS use Cmd instead of Ctrl and Option instead of Alt. If the new type does not fit at the current position, the following type is used. Turns and one sided tunnels get the length 1, crossings get the length 2.
+
 ### Main track
 Particularly in automatic mode, a track section/block can extend over several physical track sections such as bridges and tunnels. In this case, it makes sense to define a main track and attach the other tracks to it. Such an attached track behaves identically to the main track, i.e. it has the same context menus and the same illumination as the main track.
 
@@ -53,11 +55,15 @@ The position of the element in squares from the left of the track diagram. Count
 ### Position Y
 The position of the element in squares from the top of the track diagram. Counting starts at zero. If an element is bigger then one square the square at the top left is relevant for the counting.
 
+Elements can be moved in the layout by dragging them with the mouse while the Ctrl key (Cmd on macOS) is pressed. Ctrl+click selects or unselects an element. Dragging with the Ctrl key pressed on an empty area of the layout draws a rectangle; all elements whose center lies inside it are added to the selection. If a selected element is dragged, all selected elements are moved together. If one of the elements would overlap another element, nothing is moved. Esc or a click on an empty area of the layout clears the selection.
+
 ### Layer
 The layer the element should be visible on.
 
 ### Rotation
 The elements can be rotated in steps of 90 degrees.
+
+Elements can be rotated in the layout by clicking on them while the Shift key is pressed.
 
 ## Feedbacks
 ![](tracks_feedbacks_en.png)

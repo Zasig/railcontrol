@@ -37,7 +37,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagSelect.h"
 #include "Server/Web/HtmlTagSelectMultipleWithLabel.h"
 #include "Server/Web/HtmlTagSelectWithLabel.h"
-#include "Server/Web/WebClient.h"
+#include "Server/Web/WebClientReply.h"
 #include "Server/Web/WebClientProfile.h"
 #include "Server/Web/WebClientStatic.h"
 
@@ -370,10 +370,10 @@ namespace Server { namespace Web
 		string result;
 		if (!manager.ProfileSave(profileID, name, routeID, scope, locoID, trainTypes, events, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextProfileSaved, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextProfileSaved, name);
 	}
 
 	void WebClientProfile::HandleProfileList()
@@ -430,17 +430,17 @@ namespace Server { namespace Web
 		const Profile* profile = manager.GetProfile(profileID);
 		if (!profile)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextProfileDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextProfileDoesNotExist);
 			return;
 		}
 		const string name = profile->GetName();
 		string result;
 		if (!manager.ProfileDelete(profileID, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextProfileDeleted, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextProfileDeleted, name);
 	}
 
 	void WebClientProfile::HandleSoundTest(const map<string, string>& arguments)
@@ -448,9 +448,19 @@ namespace Server { namespace Web
 		const string file = Utils::Utils::GetStringMapEntry(arguments, "file");
 		if (!manager.PlaySound(file))
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextProfileSoundTestFailed, file);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextProfileSoundTestFailed, file);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextProfileSoundTestStarted, file);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextProfileSoundTestStarted, file);
+	}
+
+	void WebClientProfile::RegisterCommands(WebClientCommands& commands)
+	{
+		commands.Add("profilelist", [this](const Arguments&) { HandleProfileList(); });
+		commands.Add("profileedit", [this](const Arguments& arguments) { HandleProfileEdit(arguments); });
+		commands.Add("profilesave", [this](const Arguments& arguments) { HandleProfileSave(arguments); });
+		commands.Add("profileaskdelete", [this](const Arguments& arguments) { HandleProfileAskDelete(arguments); });
+		commands.Add("profiledelete", [this](const Arguments& arguments) { HandleProfileDelete(arguments); });
+		commands.Add("soundtest", [this](const Arguments& arguments) { HandleSoundTest(arguments); });
 	}
 }} // namespace Server::Web

@@ -2,7 +2,7 @@
 En la pantalla principal se puede ir a la configuración de los desvíos con el icono ![](../menu_switch.png).
 
 ## Datos básicos
-![](switches_basics_es.png)
+![](switchedit_main_es.png)
 
 ### Nombre
 Cada desvío necesita un nombre inequívoco. Si el nombre no está indicado, RailControl crea un nombre. Si el nombre ya existe, RailControl añade un número al nombre para hacerlo inequívoco.
@@ -25,6 +25,9 @@ Se pueden configurar los desvíos de cruce doble con dos motores como dos desví
 ### Control
 Si hay más de un control configurado en RailControl, se tiene que seleccionar el control que controla el desvío. Si solamente hay un control configurado en RailControl, el campo de selección no está visible.
 
+### Nombre en el control
+Este campo solamente está visible si el control tiene su propia base de datos de accesorios (p. ej. ESU ECoS, Märklin CS1) y RailControl la ha leído. Aquí se puede seleccionar el desvío de la base de datos del control que se vincula con este desvío.
+
 ### Protocolo
 Si un control soporta más de un protocolo, se tiene que seleccionar el protocolo que controla el desvío. Si el control solamente soporta un protocolo, el campo de selección no está visible.
 
@@ -37,8 +40,11 @@ Después del procedimiento de conmutación se tienen que apagar los accesorios. 
 ### Invertido
 Cuando las conexiones del accesorio están conectadas al revés, RailControl puede invertirlas virtualmente.
 
+### Dirección de servidor Z21
+Este campo solamente está visible si el servidor Z21 está activado en railcontrol.conf (`z21server = true`). Con esta dirección los clientes Z21, como la app Z21 o la WLANmaus, conmutan el desvío. Puede ser distinta de la dirección digital. Si se introduce 0, se usa la dirección digital.
+
 ## Posición
-![](switches_position_es.png)
+![](switchedit_position_es.png)
 
 ### Posición X
 La posición del elemento en cuadros desde la izquierda en el diagrama de vías. Se empieza a contar con cero. Si un elemento es más grande que un cuadrado, el cuadrado superior izquierdo es importante para contar.
@@ -46,9 +52,13 @@ La posición del elemento en cuadros desde la izquierda en el diagrama de vías.
 ### Posición Y
 La posición del elemento en cuadros desde arriba en el diagrama de vías. Se empieza a contar con cero. Si un elemento es más grande que un cuadrado, el cuadrado superior izquierdo es importante para contar.
 
+Los elementos se pueden mover en la capa arrastrándolos con el ratón mientras se mantiene pulsada la tecla Ctrl (Cmd en macOS). Ctrl+clic selecciona un elemento o quita la selección. Arrastrar con la tecla Ctrl pulsada en una zona vacía de la capa dibuja un rectángulo; todos los elementos cuyo centro queda dentro se añaden a la selección. Si se arrastra un elemento seleccionado, se mueven juntos todos los elementos seleccionados. Si uno de los elementos se superpusiera a otro elemento, no se mueve nada. Esc o un clic en una zona vacía de la capa quita la selección.
+
 ### Capa
 La capa en que el elemento está visible.
 
 ### Rotación
 Se puede rotar los elementos en pasos de 90 grados.
+
+Los elementos se pueden rotar en la capa con un clic mientras se mantiene pulsada la tecla de mayúsculas.
 

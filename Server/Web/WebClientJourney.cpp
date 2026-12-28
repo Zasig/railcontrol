@@ -36,7 +36,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagInputTextWithLabel.h"
 #include "Server/Web/HtmlTagSelect.h"
 #include "Server/Web/HtmlTagSelectWithLabel.h"
-#include "Server/Web/WebClient.h"
+#include "Server/Web/WebClientReply.h"
 #include "Server/Web/WebClientJourney.h"
 #include "Server/Web/WebClientStatic.h"
 
@@ -253,10 +253,10 @@ namespace Server { namespace Web
 		string result;
 		if (!manager.JourneySave(journeyID, name, fromTrack, toTrack, stages, stops, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextJourneySaved, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextJourneySaved, name);
 	}
 
 	void WebClientJourney::HandleJourneyList()
@@ -310,17 +310,17 @@ namespace Server { namespace Web
 		const Journey* journey = manager.GetJourney(journeyID);
 		if (!journey)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextJourneyDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextJourneyDoesNotExist);
 			return;
 		}
 		const string name = journey->GetName();
 		string result;
 		if (!manager.JourneyDelete(journeyID, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextJourneyDeleted, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextJourneyDeleted, name);
 	}
 
 	void WebClientJourney::HandleLocoStartJourney(const map<string, string>& arguments)
@@ -344,5 +344,15 @@ namespace Server { namespace Web
 			return;
 		}
 		client.ReplyHtmlWithHeaderAndParagraph("Journey started");
+	}
+
+	void WebClientJourney::RegisterCommands(WebClientCommands& commands)
+	{
+		commands.Add("journeylist", [this](const Arguments&) { HandleJourneyList(); });
+		commands.Add("journeyedit", [this](const Arguments& arguments) { HandleJourneyEdit(arguments); });
+		commands.Add("journeysave", [this](const Arguments& arguments) { HandleJourneySave(arguments); });
+		commands.Add("journeyaskdelete", [this](const Arguments& arguments) { HandleJourneyAskDelete(arguments); });
+		commands.Add("journeydelete", [this](const Arguments& arguments) { HandleJourneyDelete(arguments); });
+		commands.Add("locostartjourney", [this](const Arguments& arguments) { HandleLocoStartJourney(arguments); });
 	}
 }} // namespace Server::Web

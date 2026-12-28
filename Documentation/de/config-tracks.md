@@ -1,7 +1,7 @@
 # Konfiguration der Gleise
 Im Hauptbildschirm kann man über das Icon ![](../menu_track.png) zur Konfiguration der Gleise gelangen.
 
-Auf dem Gleisbild sind die Gleise ein zentrales Element. Damit kann der Gleisplan der Modelleisenbahn nachgebildet werden. Gleichzeitig sind die Gleise für den Automatikbetrieb sehr wichtig, denn die Fahrstrassen starten oder enden immer an einem Gleis oder Signal.
+Auf dem Gleisbild sind die Gleise ein zentrales Element. Damit kann der Gleisplan der Modelleisenbahn nachgebildet werden. Gleichzeitig sind die Gleise für den Automatikbetrieb sehr wichtig, denn die Fahrstrassen starten oder enden immer an einem Gleis.
 
 ## Basisdaten
 ![](tracks_basics_de.png)
@@ -29,6 +29,8 @@ Kreuzung rechts: Symbolisiert eine einfache Kreuzung ohne Weiche. Dabei ist je e
 
 Kreuzung symmetrisch: Symbolisiert eine einfache Kreuzung ohne Weiche. Dabei sind zwei diagonaler Stränge vorhanden.
 
+Der Typ eines Gleises kann im Gleisbild mit Ctrl+Shift+Klick (nächster Typ) und Ctrl+Alt+Shift+Klick (vorheriger Typ) geändert werden. Unter macOS wird Cmd statt Ctrl und Option statt Alt verwendet. Passt der neue Typ nicht an die aktuelle Position, wird der darauffolgende Typ verwendet. Kurven und einseitige Tunnel erhalten die Länge 1, Kreuzungen die Länge 2.
+
 ### Hauptgleis
 Insbesondere im Automatikbetrieb kann sich ein Gleisabschnitt/Block über mehrere physische Gleisstücke wie Brücken und Tunnel erstrecken. Dann ist es sinnvoll ein Hauptgleis zu definieren und die weiteren Gleise diesem anzuhängen. Ein solch angehängtes Gleis verhält sich identisch wie das Hauptgleis, hat also dieselben Kontextmenus und dieselbe Ausleuchtung wie das Hauptgleis.
 
@@ -53,11 +55,15 @@ Die Position des Elements in Quadraten ab dem linken Rand des Gleisbildes. Es wi
 ### Position Y
 Die Position des Elements in Quadraten ab dem oberen Rand des Gleisbildes. Es wird bei null angefangen zu zählen. Ist ein Element grösser als ein Quadrat ist das Quadrat oben links relevant für die Zählung.
 
+Elemente können im Gleisbild mit der Maus verschoben werden, während die Ctrl-Taste (Cmd unter macOS) gedrückt wird. Ctrl+Klick wählt ein Element aus oder hebt die Auswahl auf. Ziehen mit gedrückter Ctrl-Taste auf einer leeren Stelle im Gleisbild zeichnet ein Rechteck; alle Elemente, deren Mittelpunkt darin liegt, werden zur Auswahl hinzugefügt. Wird ein ausgewähltes Element verschoben, werden alle ausgewählten Elemente gemeinsam verschoben. Würde eines der Elemente ein anderes Element überdecken, wird nichts verschoben. Esc oder ein Klick auf eine leere Stelle im Gleisbild hebt die Auswahl auf.
+
 ### Schicht
 Die Schicht auf der das Element sichtbar sein soll.
 
 ### Drehung
 Die Elemente können jeweils in 90 Grad Schritten gedreht werden.
+
+Elemente können im Gleisbild mit einem Klick gedreht werden, während die Shift-Taste gedrückt wird.
 
 ## Rückmelder
 ![](tracks_feedbacks_de.png)

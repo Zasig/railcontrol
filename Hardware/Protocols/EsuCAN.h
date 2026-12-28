@@ -20,6 +20,10 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <map>
+#include <mutex>
+#include <set>
+
 #include "DataModel/AccessoryConfig.h"
 #include "DataModel/FeedbackConfig.h"
 #include "DataModel/LocoConfig.h"
@@ -160,7 +164,9 @@ namespace Hardware
 
 				void Send(const char* data);
 				void Receiver();
-				void ReadLine();
+				bool ReadLine();
+				bool ReadLineInBlock();
+				void ParseBlock(void (EsuCAN::*lineParser)());
 				void Parser();
 				void ParseReply();
 				void ParseQueryLocos();
@@ -174,7 +180,9 @@ namespace Hardware
 				void ParseEventLine();
 				void ParseBoosterEvent();
 				void ParseLocoEvent(int loco);
+				void ParseLocoEventOption(const int loco, const std::string& option, const std::string& value);
 				void ParseAccessoryEvent(int accessory);
+				void ParseAccessoryEventOption(const int accessory, const std::string& option, const std::string& stringValue);
 				void ParseFeedbackEvent(int feedback);
 				void CheckFeedbackDiff(unsigned int module, uint8_t data);
 
@@ -184,6 +192,7 @@ namespace Hardware
 				void ParseEndLine();
 				std::string ReadUntilChar(const char c);
 				std::string ReadUntilLineEnd();
+				std::string ReadQuotedString();
 
 				inline void SendActivateBoosterUpdates()
 				{
@@ -211,16 +220,85 @@ namespace Hardware
 					Send(command.c_str());
 				}
 
-				inline void SendGetHandle(const int id)
+				inline void SendRequestControl(const int id)
 				{
 					std::string command = "request(" + std::to_string(id) + ",control,force)\n";
 					Send(command.c_str());
 				}
 
+				inline void SendReleaseControl(const int id)
+				{
+					std::string command = "release(" + std::to_string(id) + ",control)\n";
+					Send(command.c_str());
+				}
+
+				void RequestLocoControl(const int locoId);
+				void LocoControlLost(const int locoId);
+				void ReleaseAllLocoControls();
+
+				static const int ObjectIdNone = 0;
+
+				static void SetMapping(std::map<Address,int>& addressToObjectId,
+					std::map<int,Address>& objectIdToAddress,
+					const int objectId,
+					const Address address);
+
+				static int GetObjectId(const std::map<Address,int>& addressToObjectId, const Address address);
+
+				static Address GetAddress(const std::map<int,Address>& objectIdToAddress, const int objectId);
+
+				inline void SetLocoMapping(const int objectId, const Address address)
+				{
+					std::lock_guard<std::mutex> lock(objectMappingMutex);
+					SetMapping(locoAddressToObjectId, locoObjectIdToAddress, objectId, address);
+				}
+
+				int GetLocoObjectId(const Protocol protocol, const Address address);
+
+				inline Address GetLocoAddress(const int objectId)
+				{
+					std::lock_guard<std::mutex> lock(objectMappingMutex);
+					return GetAddress(locoObjectIdToAddress, objectId);
+				}
+
+				inline void SetAccessoryMapping(const int objectId, const Address address)
+				{
+					std::lock_guard<std::mutex> lock(objectMappingMutex);
+					SetMapping(accessoryAddressToObjectId, accessoryObjectIdToAddress, objectId, address);
+				}
+
+				int GetAccessoryObjectId(const Protocol protocol, const Address address);
+
+				inline void SetAccessoryProtocol(const int objectId, const Protocol protocol)
+				{
+					std::lock_guard<std::mutex> lock(objectMappingMutex);
+					accessoryObjectIdToProtocol[objectId] = protocol;
+				}
+
+				inline Protocol GetAccessoryProtocol(const int objectId)
+				{
+					std::lock_guard<std::mutex> lock(objectMappingMutex);
+					std::map<int,Protocol>::const_iterator it = accessoryObjectIdToProtocol.find(objectId);
+					return (it == accessoryObjectIdToProtocol.end() ? ProtocolNone : it->second);
+				}
+
+				static Protocol EcosProtocolToProtocol(const std::string& ecosProtocol);
+
+				inline Address GetAccessoryAddress(const int objectId)
+				{
+					std::lock_guard<std::mutex> lock(objectMappingMutex);
+					return GetAddress(accessoryObjectIdToAddress, objectId);
+				}
+
+				inline bool IsInLine(const size_t position) const
+				{
+					return ((readBufferLength > 0) && (position < static_cast<size_t>(readBufferLength)));
+				}
+
 				inline char GetChar(const size_t offset = 0) const
 				{
-					size_t position = readBufferPosition + offset;
-					if (position >= MaxMessageSize)
+					const size_t position = readBufferPosition + offset;
+					if (!IsInLine(position))
 					{
 						return 0;
 					}
@@ -229,7 +307,7 @@ namespace Hardware
 
 				inline char ReadAndConsumeChar()
 				{
-					if (readBufferPosition >= MaxMessageSize)
+					if (!IsInLine(readBufferPosition))
 					{
 						return 0;
 					}
@@ -238,7 +316,7 @@ namespace Hardware
 
 				inline bool CheckAndConsumeChar(const char charToCheck)
 				{
-					if (readBufferPosition >= MaxMessageSize)
+					if (!IsInLine(readBufferPosition))
 					{
 						return false;
 					}
@@ -247,7 +325,7 @@ namespace Hardware
 
 				inline bool CheckChar(const char charToCheck)
 				{
-					if (readBufferPosition >= MaxMessageSize)
+					if (!IsInLine(readBufferPosition))
 					{
 						return false;
 					}
@@ -269,7 +347,12 @@ namespace Hardware
 				inline bool CheckGraterThenAtLineEnd()
 				{
 					SkipWhiteSpace();
-					return CompareAndConsume(">\n", 2);
+					if (!CheckAndConsumeChar('>'))
+					{
+						return false;
+					}
+					SkipWhiteSpace();
+					return !IsInLine(readBufferPosition);
 				}
 
 				volatile bool run;
@@ -284,15 +367,25 @@ namespace Hardware
 				static const unsigned int MaxFeedbackModules = 128;
 				uint8_t feedbackMemory[MaxFeedbackModules];
 
+				std::mutex controlledLocosMutex;
+				std::set<int> controlledLocos;
+
+				std::mutex objectMappingMutex;
+				std::map<Address,int> locoAddressToObjectId;
+				std::map<int,Address> locoObjectIdToAddress;
+				std::map<Address,int> accessoryAddressToObjectId;
+				std::map<int,Address> accessoryObjectIdToAddress;
+				std::map<int,Protocol> accessoryObjectIdToProtocol;
+
 				LocoCache locoCache;
 				AccessoryCache accessoryCache;
 				FeedbackCache feedbackCache;
 
 				static const int MinLocoId = 1000;
-				static const int OffsetLocoAddress = 999;
 				static const int MinAccessoryId = 20000;
-				static const int OffsetAccessoryAddress = 19999;
 				static const int MinFeedbackModuleId = 100;
+				// every ECoS feedback module has 16 ports and uses 2 bytes of feedbackMemory
+				static const int MaxFeedbackModuleId = MinFeedbackModuleId + (MaxFeedbackModules / 2) - 1;
 				static const int OffsetFeedbackModuleAddress = 99;
 		};
 	} // namespace

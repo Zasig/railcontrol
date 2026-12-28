@@ -32,7 +32,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagButtonPopupWide.h"
 #include "Server/Web/HtmlTagInputHidden.h"
 #include "Server/Web/HtmlTagInputTextWithLabel.h"
-#include "Server/Web/WebClient.h"
+#include "Server/Web/WebClientReply.h"
 #include "Server/Web/WebClientMacro.h"
 #include "Server/Web/WebClientRoute.h"
 #include "Server/Web/WebClientStatic.h"
@@ -141,10 +141,10 @@ namespace Server { namespace Web
 		string result;
 		if (!manager.MacroSave(macroID, name, steps, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextMacroSaved, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextMacroSaved, name);
 	}
 
 	void WebClientMacro::HandleMacroList()
@@ -199,17 +199,17 @@ namespace Server { namespace Web
 		const Macro* macro = manager.GetMacro(macroID);
 		if (!macro)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextMacroDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextMacroDoesNotExist);
 			return;
 		}
 		const string name = macro->GetName();
 		string result;
 		if (!manager.MacroDelete(macroID, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextMacroDeleted, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextMacroDeleted, name);
 	}
 
 	void WebClientMacro::HandleMacroExecute(const map<string, string>& arguments)
@@ -218,9 +218,19 @@ namespace Server { namespace Web
 		const Macro* macro = manager.GetMacro(macroID);
 		if (!macro || !manager.MacroExecute(macroID))
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextMacroDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextMacroDoesNotExist);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextMacroExecuted, macro->GetName());
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextMacroExecuted, macro->GetName());
+	}
+
+	void WebClientMacro::RegisterCommands(WebClientCommands& commands)
+	{
+		commands.Add("macrolist", [this](const Arguments&) { HandleMacroList(); });
+		commands.Add("macroedit", [this](const Arguments& arguments) { HandleMacroEdit(arguments); });
+		commands.Add("macrosave", [this](const Arguments& arguments) { HandleMacroSave(arguments); });
+		commands.Add("macroaskdelete", [this](const Arguments& arguments) { HandleMacroAskDelete(arguments); });
+		commands.Add("macrodelete", [this](const Arguments& arguments) { HandleMacroDelete(arguments); });
+		commands.Add("macroexecute", [this](const Arguments& arguments) { HandleMacroExecute(arguments); });
 	}
 }} // namespace Server::Web

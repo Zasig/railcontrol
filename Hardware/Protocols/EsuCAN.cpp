@@ -37,8 +37,8 @@ namespace Hardware
 	namespace Protocols
 	{
 		const char* const EsuCAN::CommandActivateBoosterUpdates = "request(1,view)\n";
-		const char* const EsuCAN::CommandQueryLocos = "queryObjects(10,name)\n";
-		const char* const EsuCAN::CommandQueryAccessories = "queryObjects(11,name1,name2,name3)\n";
+		const char* const EsuCAN::CommandQueryLocos = "queryObjects(10,addr,name)\n";
+		const char* const EsuCAN::CommandQueryAccessories = "queryObjects(11,addr,protocol,name1,name2,name3)\n";
 		const char* const EsuCAN::CommandQueryFeedbacks = "queryObjects(26,ports)\n";
 
 		EsuCAN::EsuCAN(const HardwareParams* params, const std::string& controlName)
@@ -56,9 +56,12 @@ namespace Hardware
 		{
 			logger->Info(Languages::TextStarting, GetFullName());
 			std::memset(feedbackMemory, 0, MaxFeedbackModules);
+			// run must be set before the thread starts, otherwise the destructor could reset it too early
+			run = true;
 			receiverThread = std::thread(&Hardware::Protocols::EsuCAN::Receiver, this);
 			if (!tcp.IsConnected())
 			{
+				SetCommunicationError();
 				return;
 			}
 			SendActivateBoosterUpdates();
@@ -69,43 +72,56 @@ namespace Hardware
 
 		EsuCAN::~EsuCAN()
 		{
+			ReleaseAllLocoControls();
 			run = false;
 			receiverThread.join();
 			logger->Info(Languages::TextTerminatingSenderSocket);
 		}
 
-		void EsuCAN::LocoSpeed(__attribute__((unused)) const Protocol protocol,
+		void EsuCAN::LocoSpeed(const Protocol protocol,
 			const Address address,
 			const Speed speed)
 		{
-			const unsigned int locoId = address + OffsetLocoAddress;
-			SendGetHandle(locoId);
+			const int locoId = GetLocoObjectId(protocol, address);
+			if (locoId == ObjectIdNone)
+			{
+				return;
+			}
+			RequestLocoControl(locoId);
 			const string command = "set(" + to_string(locoId) + ",speed[" + to_string(speed >> 3) + "])\n";
 			Send(command.c_str());
 		}
 
-		void EsuCAN::LocoOrientation(__attribute__((unused)) const Protocol protocol,
+		void EsuCAN::LocoOrientation(const Protocol protocol,
 			const Address address,
 		    const Orientation orientation)
 		{
-			const unsigned int locoId = address + OffsetLocoAddress;
-			SendGetHandle(locoId);
+			const int locoId = GetLocoObjectId(protocol, address);
+			if (locoId == ObjectIdNone)
+			{
+				return;
+			}
+			RequestLocoControl(locoId);
 			const string command = "set(" + to_string(locoId) + ",dir[" + (orientation == OrientationRight ? "0" : "1") + "])\n";
 			Send(command.c_str());
 		}
 
-		void EsuCAN::LocoFunctionState(__attribute__((unused)) const Protocol protocol,
+		void EsuCAN::LocoFunctionState(const Protocol protocol,
 		    const Address address,
 		    const DataModel::LocoFunctionNr function,
 		    const DataModel::LocoFunctionState on)
 		{
-			const unsigned int locoId = address + OffsetLocoAddress;
-			SendGetHandle(locoId);
+			const int locoId = GetLocoObjectId(protocol, address);
+			if (locoId == ObjectIdNone)
+			{
+				return;
+			}
+			RequestLocoControl(locoId);
 			const string command = "set(" + to_string(locoId) + ",func[" + to_string(function) + "," + (on == DataModel::LocoFunctionStateOn ? "1" : "0") + "])\n";
 			Send(command.c_str());
 		}
 
-		void EsuCAN::Accessory(__attribute__((unused))  const Protocol protocol,
+		void EsuCAN::Accessory(const Protocol protocol,
 			const Address address,
 			const DataModel::AccessoryState state,
 			const bool on,
@@ -115,10 +131,92 @@ namespace Hardware
 			{
 				return;
 			}
-			const unsigned int accessoryId = address + OffsetAccessoryAddress;
-			SendGetHandle(accessoryId);
-			const string command = "set(" + to_string(accessoryId) + ",state[" + (state ? "0" : "1") + "])\n";
+			const int accessoryId = GetAccessoryObjectId(protocol, address);
+			if (accessoryId == ObjectIdNone)
+			{
+				return;
+			}
+			const string command = "set(" + to_string(accessoryId) + ",state["
+				+ (state == DataModel::AccessoryStateOn ? "0" : "1") + "])\n";
 			Send(command.c_str());
+		}
+
+		Protocol EsuCAN::EcosProtocolToProtocol(const string& ecosProtocol)
+		{
+			if ((ecosProtocol.compare(0, 2, "MM") == 0) || (ecosProtocol.compare("MOT") == 0))
+			{
+				return ProtocolMM;
+			}
+			if (ecosProtocol.compare(0, 3, "DCC") == 0)
+			{
+				return ProtocolDCC;
+			}
+			return ProtocolNone;
+		}
+
+		int EsuCAN::GetLocoObjectId(const Protocol protocol, const Address address)
+		{
+			int locoId;
+			{
+				std::lock_guard<std::mutex> lock(objectMappingMutex);
+				locoId = GetObjectId(locoAddressToObjectId, address);
+			}
+			if (locoId == ObjectIdNone)
+			{
+				logger->Warning(Languages::TextLocoControlProtocolAddressDoesNotExist,
+					controlID, Utils::Utils::ProtocolToString(protocol), address);
+			}
+			return locoId;
+		}
+
+		int EsuCAN::GetAccessoryObjectId(const Protocol protocol, const Address address)
+		{
+			int accessoryId;
+			{
+				std::lock_guard<std::mutex> lock(objectMappingMutex);
+				accessoryId = GetObjectId(accessoryAddressToObjectId, address);
+			}
+			if (accessoryId == ObjectIdNone)
+			{
+				logger->Warning(Languages::TextAccessoryControlProtocolAddressDoesNotExist,
+					controlID, Utils::Utils::ProtocolToString(protocol), address);
+			}
+			return accessoryId;
+		}
+
+		void EsuCAN::SetMapping(std::map<Address,int>& addressToObjectId,
+			std::map<int,Address>& objectIdToAddress,
+			const int objectId,
+			const Address address)
+		{
+			std::map<int,Address>::iterator oldAddress = objectIdToAddress.find(objectId);
+			if (oldAddress != objectIdToAddress.end())
+			{
+				std::map<Address,int>::iterator oldObject = addressToObjectId.find(oldAddress->second);
+				if ((oldObject != addressToObjectId.end()) && (oldObject->second == objectId))
+				{
+					addressToObjectId.erase(oldObject);
+				}
+				objectIdToAddress.erase(oldAddress);
+			}
+			if (address == AddressNone)
+			{
+				return;
+			}
+			addressToObjectId[address] = objectId;
+			objectIdToAddress[objectId] = address;
+		}
+
+		int EsuCAN::GetObjectId(const std::map<Address,int>& addressToObjectId, const Address address)
+		{
+			std::map<Address,int>::const_iterator it = addressToObjectId.find(address);
+			return (it == addressToObjectId.end() ? ObjectIdNone : it->second);
+		}
+
+		Address EsuCAN::GetAddress(const std::map<int,Address>& objectIdToAddress, const int objectId)
+		{
+			std::map<int,Address>::const_iterator it = objectIdToAddress.find(objectId);
+			return (it == objectIdToAddress.end() ? AddressNone : it->second);
 		}
 
 		void EsuCAN::Send(const char* data)
@@ -127,6 +225,10 @@ namespace Hardware
 			if (ret < 0)
 			{
 				logger->Error(Languages::TextUnableToSendDataToControl);
+				if (!tcp.IsConnected())
+				{
+					SetCommunicationError();
+				}
 			}
 		}
 
@@ -139,17 +241,16 @@ namespace Hardware
 			}
 			logger->Info(Languages::TextReceiverThreadStarted);
 
-			run = true;
 			while (run)
 			{
-				ReadLine();
+				const bool lineRead = ReadLine();
 
 				if (run == false)
 				{
 					break;
 				}
 
-				if (readBufferLength == 0)
+				if (!lineRead)
 				{
 					if (errno == ETIMEDOUT)
 					{
@@ -157,6 +258,8 @@ namespace Hardware
 					}
 
 					logger->Error(Languages::TextUnableToReceiveData);
+					// the control will be restarted by the hardware handler
+					SetCommunicationError();
 					break;
 				}
 
@@ -166,39 +269,83 @@ namespace Hardware
 			logger->Info(Languages::TextTerminatingReceiverThread);
 		}
 
-		void EsuCAN::ReadLine()
+		bool EsuCAN::ReadLine()
 		{
 			readBufferPosition = 0;
-			readBufferLength = -1;
+			readBufferLength = 0;
+			bool overflow = false;
 			while (true)
 			{
-				int dataLength = tcp.Receive(readBuffer + readBufferPosition, 1);
+				unsigned char c;
+				const int dataLength = tcp.Receive(&c, 1);
 				if (dataLength != 1)
 				{
+					readBufferPosition = 0;
 					readBufferLength = 0;
-					break;
+					return false;
 				}
-				if (readBuffer[readBufferPosition] == '\r')
+				if (c == '\r')
 				{
 					continue;
 				}
-				if (readBuffer[readBufferPosition] == '\n')
+				if (c == '\n')
 				{
-					readBufferLength = readBufferPosition;
+					if ((readBufferPosition == 0) && (overflow == false))
+					{
+						// skip empty lines
+						continue;
+					}
 					break;
 				}
-				++readBufferPosition;
 				if (readBufferPosition >= MaxMessageSize)
 				{
-					break;
+					// line too long: discard the rest of the line
+					overflow = true;
+					continue;
 				}
+				readBuffer[readBufferPosition++] = c;
 			}
+			readBufferLength = readBufferPosition;
 			readBufferPosition = 0;
-			if (readBufferLength == 0)
+			if (overflow)
 			{
-				return;
+				logger->Error(Languages::TextInvalidDataReceived);
 			}
 			logger->HexIn(reinterpret_cast<unsigned char*>(readBuffer), readBufferLength);
+			return true;
+		}
+
+		bool EsuCAN::ReadLineInBlock()
+		{
+			// inside a <REPLY> or <EVENT> block: wait for the next line as long as we are running
+			while (run)
+			{
+				if (ReadLine())
+				{
+					return true;
+				}
+				if (errno != ETIMEDOUT)
+				{
+					return false;
+				}
+			}
+			return false;
+		}
+
+		void EsuCAN::ParseBlock(void (EsuCAN::*lineParser)())
+		{
+			while (ReadLineInBlock())
+			{
+				if (GetChar() == '<')
+				{
+					ParseEndLine();
+					return;
+				}
+				if (lineParser != nullptr)
+				{
+					(this->*lineParser)();
+				}
+			}
 		}
 
 		void EsuCAN::Parser()
@@ -252,52 +399,28 @@ namespace Hardware
 				return;
 			}
 
-			ReadLine();
-			while (GetChar() != '<')
-			{
-				// ParseLine()
-				ReadLine();
-			}
-			ParseEndLine();
+			ParseBlock(nullptr);
 		}
 
 		void EsuCAN::ParseQueryLocos()
 		{
-			ReadLine();
-			while (GetChar() != '<')
-			{
-				ParseLocoData();
-				ReadLine();
-			}
-			ParseEndLine();
+			ParseBlock(&EsuCAN::ParseLocoData);
 		}
 
 		void EsuCAN::ParseQueryAccessories()
 		{
-			ReadLine();
-			while (GetChar() != '<')
-			{
-				ParseAccessoryData();
-				ReadLine();
-			}
-			ParseEndLine();
+			ParseBlock(&EsuCAN::ParseAccessoryData);
 		}
 
 		void EsuCAN::ParseQueryFeedbacks()
 		{
-			ReadLine();
-			while (GetChar() != '<')
-			{
-				ParseFeedbackData();
-				ReadLine();
-			}
-			ParseEndLine();
+			ParseBlock(&EsuCAN::ParseFeedbackData);
 		}
 
 		void EsuCAN::ParseLocoData()
 		{
-			const unsigned int locoId = ParseInt();
-			const Address address = locoId - OffsetLocoAddress;
+			const int locoId = ParseInt();
+			Address address = AddressNone;
 			SendActivateUpdates(locoId);
 
 			string name;
@@ -315,9 +438,16 @@ namespace Hardware
 				{
 					name = value;
 				}
+				else if (option.compare("addr") == 0)
+				{
+					address = Utils::Integer::StringToInteger(value, AddressNone);
+				}
 			}
 
+			SetLocoMapping(locoId, address);
+
 			LocoCacheEntry cacheEntry(locoCache.GetControlId());
+			cacheEntry.SetType(LocoTypeLoco);
 			cacheEntry.SetMatchKey(locoId);
 			cacheEntry.SetProtocol(ProtocolServer);
 			cacheEntry.SetAddress(address);
@@ -329,13 +459,14 @@ namespace Hardware
 
 		void EsuCAN::ParseAccessoryData()
 		{
-			const unsigned int accessoryId = ParseInt();
-			const Address address = accessoryId - OffsetAccessoryAddress;
+			const int accessoryId = ParseInt();
+			Address address = AddressNone;
 			SendActivateUpdates(accessoryId);
 
 			string name;
 			string name2;
 			string name3;
+			string ecosProtocol;
 			while (true)
 			{
 				string option;
@@ -358,7 +489,18 @@ namespace Hardware
 				{
 					name3 = value;
 				}
+				else if (option.compare("addr") == 0)
+				{
+					address = Utils::Integer::StringToInteger(value, AddressNone);
+				}
+				else if (option.compare("protocol") == 0)
+				{
+					ecosProtocol = value;
+				}
 			}
+
+			SetAccessoryMapping(accessoryId, address);
+			SetAccessoryProtocol(accessoryId, EcosProtocolToProtocol(ecosProtocol));
 
 			AccessoryCacheEntry cacheEntry(accessoryCache.GetControlId());
 			cacheEntry.SetMatchKey(accessoryId);
@@ -384,6 +526,12 @@ namespace Hardware
 			const int moduleId = ParseInt();
 			const int moduleIdHuman = moduleId - OffsetFeedbackModuleAddress;
 			const int moduleIdMachine = moduleId - OffsetFeedbackModuleAddress - 1;
+			if ((moduleId < MinFeedbackModuleId) || (moduleId > MaxFeedbackModuleId))
+			{
+				logger->Error(Languages::TextFeedbackModuleNotSupported, moduleIdHuman,
+					MaxFeedbackModuleId - OffsetFeedbackModuleAddress);
+				return;
+			}
 			SendActivateUpdates(moduleId);
 
 			int ports = 0;
@@ -431,8 +579,7 @@ namespace Hardware
 			if (GetChar() == '"')
 			{
 				CheckAndConsumeChar('"');
-				value = ReadUntilChar('"');
-				CheckAndConsumeChar('"');
+				value = ReadQuotedString();
 			}
 			else
 			{
@@ -468,16 +615,7 @@ namespace Hardware
 				logger->Error(Languages::TextInvalidDataReceived);
 				return;
 			}
-			while (true)
-			{
-				ReadLine();
-				if (GetChar() == '<')
-				{
-					ParseEndLine();
-					return;
-				}
-				ParseEventLine();
-			}
+			ParseBlock(&EsuCAN::ParseEventLine);
 		}
 
 		void EsuCAN::ParseEventLine()
@@ -497,7 +635,7 @@ namespace Hardware
 				return;
 			}
 
-			if (object >= MinFeedbackModuleId)
+			if ((object >= MinFeedbackModuleId) && (object <= MaxFeedbackModuleId))
 			{
 				ParseFeedbackEvent(object);
 				return;
@@ -527,10 +665,38 @@ namespace Hardware
 
 		void EsuCAN::ParseLocoEvent(int loco)
 		{
-			const Address address = loco - OffsetLocoAddress;
-			string option;
-			string value;
-			ParseOption(option, value);
+			while (true)
+			{
+				string option;
+				string value;
+				ParseOption(option, value);
+				if (option.size() == 0)
+				{
+					return;
+				}
+				ParseLocoEventOption(loco, option, value);
+			}
+		}
+
+		void EsuCAN::ParseLocoEventOption(const int loco, const string& option, const string& value)
+		{
+			if (option.compare("addr") == 0)
+			{
+				SetLocoMapping(loco, Utils::Integer::StringToInteger(value, AddressNone));
+				return;
+			}
+
+			if ((option.compare("msg") == 0) && (value.compare("CONTROL_LOST") == 0))
+			{
+				LocoControlLost(loco);
+				return;
+			}
+
+			const Address address = GetLocoAddress(loco);
+			if (address == AddressNone)
+			{
+				return;
+			}
 
 			if (option.compare("speed") == 0)
 			{
@@ -563,15 +729,80 @@ namespace Hardware
 			}
 		}
 
+		void EsuCAN::RequestLocoControl(const int locoId)
+		{
+			{
+				std::lock_guard<std::mutex> lock(controlledLocosMutex);
+				if (controlledLocos.count(locoId) > 0)
+				{
+					return;
+				}
+				controlledLocos.insert(locoId);
+			}
+			SendRequestControl(locoId);
+		}
+
+		void EsuCAN::LocoControlLost(const int locoId)
+		{
+			std::lock_guard<std::mutex> lock(controlledLocosMutex);
+			controlledLocos.erase(locoId);
+		}
+
+		void EsuCAN::ReleaseAllLocoControls()
+		{
+			std::set<int> locosToRelease;
+			{
+				std::lock_guard<std::mutex> lock(controlledLocosMutex);
+				locosToRelease.swap(controlledLocos);
+			}
+			if (!tcp.IsConnected())
+			{
+				return;
+			}
+			for (const int locoId : locosToRelease)
+			{
+				SendReleaseControl(locoId);
+			}
+		}
+
 		void EsuCAN::ParseAccessoryEvent(int accessory)
 		{
-			const Address address = accessory - OffsetAccessoryAddress;
-			string option;
-			int value;
-			ParseOptionInt(option, value);
+			while (true)
+			{
+				string option;
+				string value;
+				ParseOption(option, value);
+				if (option.size() == 0)
+				{
+					return;
+				}
+				ParseAccessoryEventOption(accessory, option, value);
+			}
+		}
+
+		void EsuCAN::ParseAccessoryEventOption(const int accessory, const string& option, const string& stringValue)
+		{
+			if (option.compare("protocol") == 0)
+			{
+				SetAccessoryProtocol(accessory, EcosProtocolToProtocol(stringValue));
+				return;
+			}
+
+			const int value = Utils::Integer::StringToInteger(stringValue, 0);
+
+			if (option.compare("addr") == 0)
+			{
+				SetAccessoryMapping(accessory, (value > 0 ? value : AddressNone));
+				return;
+			}
 
 			if (option.compare("state") == 0)
 			{
+				const Address address = GetAccessoryAddress(accessory);
+				if (address == AddressNone)
+				{
+					return;
+				}
 				DataModel::AccessoryState state = (
 				    value == 0 ? DataModel::AccessoryStateOn : DataModel::AccessoryStateOff);
 				manager->AccessoryBaseState(ControlTypeHardware, controlID, ProtocolServer, address, state);
@@ -599,6 +830,11 @@ namespace Hardware
 
 		void EsuCAN::CheckFeedbackDiff(unsigned int module, uint8_t data)
 		{
+			if (module >= MaxFeedbackModules)
+			{
+				logger->Error(Languages::TextFeedbackModuleNotSupported, module, MaxFeedbackModules - 1);
+				return;
+			}
 			uint8_t oldData = feedbackMemory[module];
 			if (oldData == data)
 			{
@@ -657,6 +893,35 @@ namespace Hardware
 		{
 			string out = ReadUntilChar('\n');
 			return out;
+		}
+
+		string EsuCAN::ReadQuotedString()
+		{
+			// the opening quote is already consumed
+			// a doubled quote ("") inside the string stands for a single quote
+			string out;
+			while (true)
+			{
+				const char readChar = GetChar();
+				if (readChar == 0)
+				{
+					// end of line without closing quote
+					return out;
+				}
+				ReadAndConsumeChar();
+				if (readChar != '"')
+				{
+					out.append(1, readChar);
+					continue;
+				}
+				if (GetChar() != '"')
+				{
+					// closing quote
+					return out;
+				}
+				ReadAndConsumeChar();
+				out.append(1, '"');
+			}
 		}
 
 		bool EsuCAN::Compare(const char* reference, const size_t size) const

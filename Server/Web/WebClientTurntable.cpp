@@ -31,7 +31,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagInputIntegerWithLabel.h"
 #include "Server/Web/HtmlTagInputTextWithLabel.h"
 #include "Server/Web/HtmlTagTurntable.h"
-#include "Server/Web/WebClient.h"
+#include "Server/Web/WebClientReply.h"
 #include "Server/Web/WebClientStatic.h"
 #include "Server/Web/WebClientTurntable.h"
 
@@ -97,8 +97,8 @@ namespace Server { namespace Web
 		mainContent.AddId("tab_main");
 		mainContent.AddClass("tab_content");
 		mainContent.AddChildTag(HtmlTagInputTextWithLabel("name", Languages::TextName, name).AddAttribute("onkeyup", "updateName();"));
-		mainContent.AddChildTag(client.HtmlTagControlAccessory(controlId, "turntable", turntableID));
-		mainContent.AddChildTag(HtmlTag("div").AddId("select_protocol").AddChildTag(client.HtmlTagProtocolAccessory(controlId, protocol)));
+		mainContent.AddChildTag(html.HtmlTagControlAccessory(controlId, "turntable", turntableID));
+		mainContent.AddChildTag(HtmlTag("div").AddId("select_protocol").AddChildTag(html.HtmlTagProtocolAccessory(controlId, protocol)));
 		mainContent.AddChildTag(HtmlTagInputIntegerWithLabel("address", Languages::TextBaseAddress, Languages::TextTurntableAddressHint, address, 1, 2044));
 		mainContent.AddChildTag(HtmlTagInputIntegerWithLabel("positions", Languages::TextTurntablePositions, positions, 1, Turntable::MaxPositions));
 		mainContent.AddChildTag(HtmlTagInputIntegerWithLabel("turnduration", Languages::TextTurnDuration, Languages::TextTurnDurationHint, turnDuration, 0, 600));
@@ -106,7 +106,7 @@ namespace Server { namespace Web
 		mainContent.AddChildTag(HtmlTagInputIntegerWithLabel("size", Languages::TextWidth, size, 1, 10));
 		formContent.AddChildTag(mainContent);
 
-		formContent.AddChildTag(client.HtmlTagTabPosition(posx, posy, posz));
+		formContent.AddChildTag(html.HtmlTagTabPosition(posx, posy, posz));
 
 		content.AddChildTag(HtmlTag("div").AddClass("popup_content").AddChildTag(HtmlTag("form").AddId("editform").AddChildTag(formContent)));
 		content.AddChildTag(HtmlTagButtonCancel());
@@ -132,10 +132,10 @@ namespace Server { namespace Web
 		if (!manager.TurntableSave(turntableID, name, posX, posY, posZ, size, controlId, protocol, address, positions,
 			turnDuration, duration, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextTurntableSaved, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextTurntableSaved, name);
 	}
 
 	void WebClientTurntable::HandleTurntableList()
@@ -190,7 +190,7 @@ namespace Server { namespace Web
 		const Turntable* turntable = manager.GetTurntable(turntableID);
 		if (!turntable)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextTurntableDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTurntableDoesNotExist);
 			return;
 		}
 
@@ -198,10 +198,10 @@ namespace Server { namespace Web
 		string result;
 		if (!manager.TurntableDelete(turntableID, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextTurntableDeleted, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextTurntableDeleted, name);
 	}
 
 	void WebClientTurntable::HandleTurntableGet(const map<string, string>& arguments)
@@ -223,21 +223,33 @@ namespace Server { namespace Web
 		const Turntable* turntable = manager.GetTurntable(turntableID);
 		if (!turntable)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextTurntableDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTurntableDoesNotExist);
 			return;
 		}
 		if (!manager.TurntableState(ControlTypeWebServer, turntableID, position))
 		{
-			client.ReplyResponse(WebClient::ResponseWarning, Languages::TextTurntablePositionInvalid, turntable->GetName(), static_cast<unsigned int>(position));
+			client.ReplyResponse(WebClientReply::ResponseWarning, Languages::TextTurntablePositionInvalid, turntable->GetName(), static_cast<unsigned int>(position));
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextTurntableTurns, turntable->GetName(), static_cast<unsigned int>(position));
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextTurntableTurns, turntable->GetName(), static_cast<unsigned int>(position));
 	}
 
 	void WebClientTurntable::HandleTurntableRelease(const map<string, string>& arguments)
 	{
 		const TurntableID turntableID = Utils::Utils::GetIntegerMapEntry(arguments, "turntable", TurntableNone);
 		manager.TurntableRelease(turntableID);
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextTurntableUpdated, manager.GetTurntable(turntableID) ? manager.GetTurntable(turntableID)->GetName() : "");
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextTurntableUpdated, manager.GetTurntable(turntableID) ? manager.GetTurntable(turntableID)->GetName() : "");
+	}
+
+	void WebClientTurntable::RegisterCommands(WebClientCommands& commands)
+	{
+		commands.Add("turntablelist", [this](const Arguments&) { HandleTurntableList(); });
+		commands.Add("turntableedit", [this](const Arguments& arguments) { HandleTurntableEdit(arguments); });
+		commands.Add("turntablesave", [this](const Arguments& arguments) { HandleTurntableSave(arguments); });
+		commands.Add("turntableaskdelete", [this](const Arguments& arguments) { HandleTurntableAskDelete(arguments); });
+		commands.Add("turntabledelete", [this](const Arguments& arguments) { HandleTurntableDelete(arguments); });
+		commands.Add("turntableget", [this](const Arguments& arguments) { HandleTurntableGet(arguments); });
+		commands.Add("turntablestate", [this](const Arguments& arguments) { HandleTurntableState(arguments); });
+		commands.Add("turntablerelease", [this](const Arguments& arguments) { HandleTurntableRelease(arguments); });
 	}
 }} // namespace Server::Web

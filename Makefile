@@ -105,9 +105,15 @@ Version.cpp: Version.cpp.in VERSION_RAILCONTROL VERSION_GIT_HASH VERSION_GIT_TIM
 	    < $< > $@
 
 DOC_DE=Documentation/de/index.md \
-           Documentation/de/startup-arguments.md \
+           Documentation/de/supported_controls.md \
+           Documentation/de/support.md \
+           Documentation/de/install.md \
+           Documentation/de/start_stop.md \
+           Documentation/de/main_functions.md \
            Documentation/de/general-settings.md \
+           Documentation/de/programmer.md \
            Documentation/de/config-controls.md \
+           Documentation/de/supported_controls.md \
            Documentation/de/control-cc-schnitte.md \
            Documentation/de/control-twincenter.md \
            Documentation/de/control-hsi88.md \
@@ -133,12 +139,20 @@ DOC_DE=Documentation/de/index.md \
            Documentation/de/config-feedbacks.md \
            Documentation/de/config-texts.md \
            Documentation/de/config-counter.md \
-           Documentation/de/automatic.md
+           Documentation/de/automatic.md \
+           Documentation/de/support.md \
+           Documentation/de/legal_notice.md
 
 DOC_EN=Documentation/en/index.md \
-           Documentation/en/startup-arguments.md \
+           Documentation/en/supported_controls.md \
+           Documentation/en/support.md \
+           Documentation/en/install.md \
+           Documentation/en/start_stop.md \
+           Documentation/en/main_functions.md \
            Documentation/en/general-settings.md \
+           Documentation/en/programmer.md \
            Documentation/en/config-controls.md \
+           Documentation/en/supported_controls.md \
            Documentation/en/control-cc-schnitte.md \
            Documentation/en/control-twincenter.md \
            Documentation/en/control-hsi88.md \
@@ -164,12 +178,20 @@ DOC_EN=Documentation/en/index.md \
            Documentation/en/config-feedbacks.md \
            Documentation/en/config-texts.md \
            Documentation/en/config-counter.md \
-           Documentation/en/automatic.md
+           Documentation/en/automatic.md \
+           Documentation/en/support.md \
+           Documentation/en/legal_notice.md
 
 DOC_ES=Documentation/es/index.md \
-           Documentation/es/startup-arguments.md \
+           Documentation/es/supported_controls.md \
+           Documentation/es/support.md \
+           Documentation/es/install.md \
+           Documentation/es/start_stop.md \
+           Documentation/es/main_functions.md \
            Documentation/es/general-settings.md \
+           Documentation/es/programmer.md \
            Documentation/es/config-controls.md \
+           Documentation/es/supported_controls.md \
            Documentation/es/control-cc-schnitte.md \
            Documentation/es/control-twincenter.md \
            Documentation/es/control-hsi88.md \
@@ -195,7 +217,9 @@ DOC_ES=Documentation/es/index.md \
            Documentation/es/config-feedbacks.md \
            Documentation/es/config-texts.md \
            Documentation/es/config-counter.md \
-           Documentation/es/automatic.md
+           Documentation/es/automatic.md \
+           Documentation/es/support.md \
+           Documentation/es/legal_notice.md
 
 DOCDATA=Documentation/index.html \
         Documentation/menu_accessory.png \
@@ -227,7 +251,67 @@ PANDOC_OPTS=--toc --toc-depth=2 \
             --css=../style.css \
             --template=Documentation/template.html
 
-doc: ; mkdir -p doc/de doc/en doc/es && cp $(DOCDATA) doc && cp Documentation/de/*.png doc/de && cp Documentation/en/*.png doc/en && cp Documentation/es/*.png doc/es && pandoc $(PANDOC_OPTS) --metadata-file=Documentation/de/metadata.yaml --output=doc/de/index.html $(DOC_DE) && pandoc $(PANDOC_OPTS) --metadata-file=Documentation/en/metadata.yaml --output=doc/en/index.html $(DOC_EN) && pandoc $(PANDOC_OPTS) --metadata-file=Documentation/es/metadata.yaml --output=doc/es/index.html $(DOC_ES)
+DOCDATA_DE=$(wildcard Documentation/de/*.png)
+DOCDATA_EN=$(wildcard Documentation/en/*.png)
+DOCDATA_ES=$(wildcard Documentation/es/*.png)
 
-doc-for-web:
-	echo 'Nothing to do: The directory structure in Documentation/$LANGUAGE/documentation-$LANGUAGE already is in place.'
+OUTPUT_HTML=doc
+OUTPUT_HTML_DE_INDEX=$(OUTPUT_HTML)/de/index.html
+OUTPUT_HTML_EN_INDEX=$(OUTPUT_HTML)/en/index.html
+OUTPUT_HTML_ES_INDEX=$(OUTPUT_HTML)/es/index.html
+
+# The directory $(OUTPUT_HTML) itself must not be a target, because its name
+# collides with the phony target doc. It is created as parent by mkdir -p.
+OUTPUT_DIRS=$(OUTPUT_HTML)/de $(OUTPUT_HTML)/en $(OUTPUT_HTML)/es
+
+# Stamp files: all modified files of a directory are copied with a single cp
+STAMP_DOCDATA=$(OUTPUT_HTML)/.docdata.stamp
+STAMP_DOCDATA_DE=$(OUTPUT_HTML)/de/.docdata.stamp
+STAMP_DOCDATA_EN=$(OUTPUT_HTML)/en/.docdata.stamp
+STAMP_DOCDATA_ES=$(OUTPUT_HTML)/es/.docdata.stamp
+
+.PHONY: doc docdata doc-de doc-en doc-es clean-doc
+
+# Complete HTML documentation
+doc: docdata doc-de doc-en doc-es
+
+# Common assets (CSS, icons, language selection)
+docdata: $(STAMP_DOCDATA)
+
+# Each output directory is created only once (order-only prerequisite)
+$(OUTPUT_DIRS):
+	mkdir -p $@
+
+# $? contains only the files that are newer than the stamp file
+$(STAMP_DOCDATA): $(DOCDATA) | $(OUTPUT_DIRS)
+	$(if $?,cp $? $(OUTPUT_HTML)/)
+	touch $@
+
+$(STAMP_DOCDATA_DE): $(DOCDATA_DE) | $(OUTPUT_HTML)/de
+	$(if $?,cp $? $(OUTPUT_HTML)/de/)
+	touch $@
+
+$(STAMP_DOCDATA_EN): $(DOCDATA_EN) | $(OUTPUT_HTML)/en
+	$(if $?,cp $? $(OUTPUT_HTML)/en/)
+	touch $@
+
+$(STAMP_DOCDATA_ES): $(DOCDATA_ES) | $(OUTPUT_HTML)/es
+	$(if $?,cp $? $(OUTPUT_HTML)/es/)
+	touch $@
+
+# Documentation of a single language including its screenshots
+doc-de: docdata $(STAMP_DOCDATA_DE) $(OUTPUT_HTML_DE_INDEX)
+doc-en: docdata $(STAMP_DOCDATA_EN) $(OUTPUT_HTML_EN_INDEX)
+doc-es: docdata $(STAMP_DOCDATA_ES) $(OUTPUT_HTML_ES_INDEX)
+
+$(OUTPUT_HTML_DE_INDEX): $(DOC_DE) Documentation/de/metadata.yaml Documentation/template.html | $(OUTPUT_HTML)/de
+	pandoc $(PANDOC_OPTS) --metadata-file=Documentation/de/metadata.yaml --output=$@ $(DOC_DE)
+
+$(OUTPUT_HTML_EN_INDEX): $(DOC_EN) Documentation/en/metadata.yaml Documentation/template.html | $(OUTPUT_HTML)/en
+	pandoc $(PANDOC_OPTS) --metadata-file=Documentation/en/metadata.yaml --output=$@ $(DOC_EN)
+
+$(OUTPUT_HTML_ES_INDEX): $(DOC_ES) Documentation/es/metadata.yaml Documentation/template.html | $(OUTPUT_HTML)/es
+	pandoc $(PANDOC_OPTS) --metadata-file=Documentation/es/metadata.yaml --output=$@ $(DOC_ES)
+
+clean-doc:
+	rm -rf $(OUTPUT_HTML)

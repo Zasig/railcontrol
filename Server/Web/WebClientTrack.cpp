@@ -35,7 +35,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagSelect.h"
 #include "Server/Web/HtmlTagSelectWithLabel.h"
 #include "Server/Web/HtmlTagTrack.h"
-#include "Server/Web/WebClient.h"
+#include "Server/Web/WebClientReply.h"
 #include "Server/Web/WebClientCluster.h"
 #include "Server/Web/WebClientStatic.h"
 #include "Server/Web/WebClientTrack.h"
@@ -202,7 +202,7 @@ namespace Server { namespace Web
 		HtmlTag mainContent("div");
 		mainContent.AddId("tab_main");
 		mainContent.AddClass("tab_content");
-		mainContent.AddChildTag(HtmlTagSelectWithLabel("tracktype", Languages::TextType, typeOptions, type).AddAttribute("onchange", "onChangeTrackTypeMainTrack();return false;"));
+		mainContent.AddChildTag(HtmlTagSelectWithLabel("tracktype", Languages::TextType, Languages::TextHintTrackType, typeOptions, type).AddAttribute("onchange", "onChangeTrackTypeMainTrack();return false;"));
 		mainContent.AddChildTag(HtmlTagSelectTrack("main", Languages::TextMainTrack, Languages::TextMainTrackHint, main, trackID, "onChangeTrackTypeMainTrack();return false;"));
 
 		HtmlTag i_name("div");
@@ -252,11 +252,11 @@ namespace Server { namespace Web
 
 		formContent.AddChildTag(mainContent);
 
-		formContent.AddChildTag(client.HtmlTagTabPosition(posx, posy, posz, rotation));
+		formContent.AddChildTag(html.HtmlTagTabPosition(posx, posy, posz, rotation));
 
-		formContent.AddChildTag(client.HtmlTagSelectSlave("feedback", feedbacks, GetFeedbackOptions(trackID)));
+		formContent.AddChildTag(html.HtmlTagSelectSlave("feedback", feedbacks, GetFeedbackOptions(trackID)));
 
-		formContent.AddChildTag(client.HtmlTagSelectSlave("signal", signals, GetSignalOptions(trackID)));
+		formContent.AddChildTag(html.HtmlTagSelectSlave("signal", signals, GetSignalOptions(trackID)));
 
 		formContent.AddChildTag(HtmlTagTabTrackAutomode(selectRouteApproach, allowLocoTurn, releaseWhenFree, cluster));
 
@@ -264,6 +264,15 @@ namespace Server { namespace Web
 		content.AddChildTag(HtmlTagButtonCancel());
 		content.AddChildTag(HtmlTagButtonOK());
 		client.ReplyHtmlWithHeader(content);
+	}
+
+	void WebClientTrack::HandleTrackType(const map<string, string>& arguments)
+	{
+		const TrackID trackId = Utils::Utils::GetIntegerMapEntry(arguments, "track", TrackNone);
+		const bool forward = Utils::Utils::GetBoolMapEntry(arguments, "forward", true);
+		string result;
+		manager.TrackChangeType(trackId, forward, result);
+		client.ReplyHtmlWithHeaderAndParagraph(result);
 	}
 
 	void WebClientTrack::HandleTrackSave(const map<string, string>& arguments)
@@ -344,11 +353,11 @@ namespace Server { namespace Web
 			releaseWhenFree,
 			result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
 
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextTrackSaved, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextTrackSaved, name);
 	}
 
 	void WebClientTrack::HandleTrackAskDelete(const map<string, string>& arguments)
@@ -414,7 +423,7 @@ namespace Server { namespace Web
 		const DataModel::Track* track = manager.GetTrack(trackID);
 		if (track == nullptr)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextTrackDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTrackDoesNotExist);
 			return;
 		}
 
@@ -422,11 +431,11 @@ namespace Server { namespace Web
 		string result;
 		if (!manager.TrackDelete(trackID, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
 
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextTrackDeleted, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextTrackDeleted, name);
 	}
 
 	void WebClientTrack::HandleTrackGet(const map<string, string>& arguments)
@@ -448,7 +457,7 @@ namespace Server { namespace Web
 		Track* track = manager.GetTrack(trackID);
 		if (track == nullptr)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextTrackDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTrackDoesNotExist);
 			return;
 		}
 
@@ -465,8 +474,8 @@ namespace Server { namespace Web
 		{
 			const bool ret = manager.LocoBaseIntoTrack(logger, locoBaseIdentifier, trackID);
 			const string trackName = track->GetName();
-			ret ? client.ReplyResponse(WebClient::ResponseInfo, Languages::TextLocoIsOnTrack, manager.GetLocoBaseName(locoBaseIdentifier), trackName)
-				: client.ReplyResponse(WebClient::ResponseError, Languages::TextUnableToAddLocoToTrack, manager.GetLocoBaseName(locoBaseIdentifier), trackName);
+			ret ? client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextLocoIsOnTrack, manager.GetLocoBaseName(locoBaseIdentifier), trackName)
+				: client.ReplyResponse(WebClientReply::ResponseError, Languages::TextUnableToAddLocoToTrack, manager.GetLocoBaseName(locoBaseIdentifier), trackName);
 			return;
 		}
 
@@ -539,5 +548,22 @@ namespace Server { namespace Web
 			automodeContent.AddChildTag(HtmlTagInputTextWithLabel("cluster", Languages::TextCluster, cluster->GetName(), HtmlTagInput::StyleDisabled));
 		}
 		return automodeContent;
+	}
+
+	void WebClientTrack::RegisterCommands(WebClientCommands& commands)
+	{
+		commands.Add("trackedit", [this](const Arguments& arguments) { HandleTrackEdit(arguments); });
+		commands.Add("tracksave", [this](const Arguments& arguments) { HandleTrackSave(arguments); });
+		commands.Add("tracktype", [this](const Arguments& arguments) { HandleTrackType(arguments); });
+		commands.Add("tracklist", [this](const Arguments&) { HandleTrackList(); });
+		commands.Add("trackaskdelete", [this](const Arguments& arguments) { HandleTrackAskDelete(arguments); });
+		commands.Add("trackdelete", [this](const Arguments& arguments) { HandleTrackDelete(arguments); });
+		commands.Add("trackget", [this](const Arguments& arguments) { HandleTrackGet(arguments); });
+		commands.Add("tracksetloco", [this](const Arguments& arguments) { HandleTrackSetLoco(arguments); });
+		commands.Add("trackrelease", [this](const Arguments& arguments) { HandleTrackRelease(arguments); });
+		commands.Add("trackstartloco", [this](const Arguments& arguments) { HandleTrackStartLoco(arguments); });
+		commands.Add("trackstoploco", [this](const Arguments& arguments) { HandleTrackStopLoco(arguments); });
+		commands.Add("trackblock", [this](const Arguments& arguments) { HandleTrackBlock(arguments); });
+		commands.Add("trackorientation", [this](const Arguments& arguments) { HandleTrackOrientation(arguments); });
 	}
 }} // namespace Server::Web

@@ -40,7 +40,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagSelect.h"
 #include "Server/Web/HtmlTagSelectMultiple.h"
 #include "Server/Web/HtmlTagSelectWithLabel.h"
-#include "Server/Web/WebClient.h"
+#include "Server/Web/WebClientReply.h"
 #include "Server/Web/WebClientStatic.h"
 #include "Server/Web/WebClientTimetable.h"
 
@@ -391,7 +391,7 @@ namespace Server { namespace Web
 		unsigned short startMinute = Timetable::DefaultStartMinute;
 		if (!Timetable::TimeFromString(start, startMinute))
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextTimetableTimeInvalid, start);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTimetableTimeInvalid, start);
 			return;
 		}
 
@@ -424,7 +424,7 @@ namespace Server { namespace Web
 			{
 				if (!Timetable::TimeFromString(time, entry.minute))
 				{
-					client.ReplyResponse(WebClient::ResponseError, Languages::TextTimetableTimeInvalid, time);
+					client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTimetableTimeInvalid, time);
 					return;
 				}
 				entry.timed = true;
@@ -447,7 +447,7 @@ namespace Server { namespace Web
 			}
 			if (!ConditionsFromArguments(arguments, number, entry.conditions))
 			{
-				client.ReplyResponse(WebClient::ResponseError, Languages::TextTimetableConditionInvalid, number);
+				client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTimetableConditionInvalid, number);
 				return;
 			}
 			entries.push_back(entry);
@@ -456,10 +456,10 @@ namespace Server { namespace Web
 		string result;
 		if (!manager.TimetableSave(timetableID, name, startMinute, factor, entries, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextTimetableSaved, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextTimetableSaved, name);
 	}
 
 	void WebClientTimetable::HandleTimetableList()
@@ -521,17 +521,17 @@ namespace Server { namespace Web
 		const Timetable* timetable = manager.GetTimetable(timetableID);
 		if (!timetable)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextTimetableDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTimetableDoesNotExist);
 			return;
 		}
 		const string name = timetable->GetName();
 		string result;
 		if (!manager.TimetableDelete(timetableID, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextTimetableDeleted, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextTimetableDeleted, name);
 	}
 
 	void WebClientTimetable::HandleTimetableAskStart(const map<string, string>& arguments)
@@ -571,7 +571,7 @@ namespace Server { namespace Web
 		const Timetable* timetable = manager.GetTimetable(timetableID);
 		if (!timetable)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextTimetableDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTimetableDoesNotExist);
 			return;
 		}
 		const string name = timetable->GetName();
@@ -581,16 +581,16 @@ namespace Server { namespace Web
 		unsigned short minute = timetable->GetStartMinute();
 		if (!time.empty() && !Timetable::TimeFromString(time, minute))
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextTimetableTimeInvalid, time);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextTimetableTimeInvalid, time);
 			return;
 		}
 		string result;
 		if (!manager.TimetableStart(timetableID, weekday, minute, factor, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextTimetableStarted, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextTimetableStarted, name);
 	}
 
 	void WebClientTimetable::HandleTimetableStop()
@@ -602,5 +602,17 @@ namespace Server { namespace Web
 			return;
 		}
 		client.ReplyHtmlWithHeaderAndParagraph(Logger::Logger::Format(Languages::GetText(Languages::TextTimetableStopping), name));
+	}
+
+	void WebClientTimetable::RegisterCommands(WebClientCommands& commands)
+	{
+		commands.Add("timetablelist", [this](const Arguments&) { HandleTimetableList(); });
+		commands.Add("timetableedit", [this](const Arguments& arguments) { HandleTimetableEdit(arguments); });
+		commands.Add("timetablesave", [this](const Arguments& arguments) { HandleTimetableSave(arguments); });
+		commands.Add("timetableaskdelete", [this](const Arguments& arguments) { HandleTimetableAskDelete(arguments); });
+		commands.Add("timetabledelete", [this](const Arguments& arguments) { HandleTimetableDelete(arguments); });
+		commands.Add("timetableaskstart", [this](const Arguments& arguments) { HandleTimetableAskStart(arguments); });
+		commands.Add("timetablestart", [this](const Arguments& arguments) { HandleTimetableStart(arguments); });
+		commands.Add("timetablestop", [this](const Arguments&) { HandleTimetableStop(); });
 	}
 }} // namespace Server::Web

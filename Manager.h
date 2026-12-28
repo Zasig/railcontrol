@@ -142,6 +142,14 @@ class Manager
 
 		DataModel::Loco* GetLocoByMatchKey(const ControlID controlId, const std::string& matchKey) const;
 
+		// Returns the name of the first loco of the given control and protocol that uses the given address.
+		// The loco exclude (e.g. the edited loco) is ignored.
+		// Returns an empty string if no loco uses the address.
+		std::string GetLocoNameUsingAddress(const ControlID controlID,
+			const Protocol protocol,
+			const Address address,
+			const LocoID exclude) const;
+
 		void LocoRemoveMatchKey(const LocoID locoId);
 
 		void LocoReplaceMatchKey(const LocoID locoId, const std::string& newMatchKey);
@@ -310,6 +318,15 @@ class Manager
 					return nullptr;
 			}
 		}
+
+		// Returns the name of the first accessory, switch or signal of the given control and protocol
+		// that uses at least one of the given addresses (including the additional addresses of
+		// three way switches and signals). The object exclude (e.g. the edited object) is ignored.
+		// Returns an empty string if no object uses one of the addresses.
+		std::string GetAccessoryBaseNameUsingAddresses(const ControlID controlID,
+			const Protocol protocol,
+			const std::vector<Address>& addresses,
+			const DataModel::ObjectIdentifier& exclude) const;
 
 		void AccessoryBaseState(const ControlType controlType,
 			const ControlID controlID,
@@ -918,6 +935,13 @@ class Manager
 
 		void LocoBaseStopAllImmediately(const ControlType controlType);
 
+		// Saves all objects and exports the database as SQL dump.
+		// Only possible if no loco and no multiple unit is in automode.
+		bool ExportDatabase(std::string& dump, std::string& result);
+
+		// Returns true if any loco or multiple unit is not in manual mode
+		bool IsAnyLocoBaseInAutoMode(std::string& locoBaseName) const;
+
 		bool LocoBaseAddTimeTable(const DataModel::ObjectIdentifier& locoBaseIdentifier,
 			const RouteID routeID,
 			const bool automode);
@@ -978,15 +1002,21 @@ class Manager
 
 		bool SoundSettingsSave(const std::string& device, const std::string& directory);
 
+		inline const std::string& GetDefaultClientUrl() const
+		{
+			return defaultClientUrl;
+		}
+
 		bool SettingsSave(const Languages::Language language,
+			const Logger::Logger::Level logLevel,
+			const std::string& defaultClientUrl,
 			const StartupInitLocos startupInitLocos,
 			const DataModel::AccessoryPulseDuration duration,
+			const bool executeAccessoryAlways,
 			const bool autoAddFeedback,
 			const bool stopOnFeedbackInFreeTrack,
-			const bool executeAccessoryAlways,
 			const DataModel::SelectRouteApproach selectRouteApproach,
-			const DataModel::Loco::NrOfTracksToReserve nrOfTracksToReserve,
-			const Logger::Logger::Level logLevel
+			const DataModel::Loco::NrOfTracksToReserve nrOfTracksToReserve
 		);
 
 		ControlID GetPossibleControlForLoco() const;
@@ -1015,6 +1045,22 @@ class Manager
 		bool LayoutItemNewPosition(const DataModel::ObjectIdentifier& identifier,
 			const DataModel::LayoutItem::LayoutItemSize posX,
 			const DataModel::LayoutItem::LayoutItemSize posY,
+			std::string& result);
+
+		// Moves all given layout items by the same offset (deltaX/deltaY).
+		// All new positions are checked first; positions currently occupied by items
+		// of the group itself are treated as free. If any item would collide with an
+		// item outside the group or leave the valid layout area, nothing is moved.
+		bool LayoutItemsMove(const std::vector<DataModel::ObjectIdentifier>& identifiers,
+			const DataModel::LayoutItem::LayoutPosition deltaX,
+			const DataModel::LayoutItem::LayoutPosition deltaY,
+			std::string& result);
+
+		// Changes the type of the track to the next (forward == true) or previous
+		// (forward == false) type. If the new type does not fit at the current
+		// position, the following type in the same direction is tried.
+		bool TrackChangeType(const TrackID trackID,
+			const bool forward,
 			std::string& result);
 
 		inline bool IsServerEnabled() const
@@ -1194,6 +1240,7 @@ class Manager
 		void FeedbackSaveAndPublishSettings(const DataModel::Feedback* const feedback);
 		void RouteSaveAndPublishSettings(const DataModel::Route* const route);
 		void SignalSaveAndPublishSettings(const DataModel::Signal* const signal);
+		void SignalPublishSettings(const DataModel::Signal* const signal);
 		void SwitchSaveAndPublishSettings(const DataModel::Switch* const mySwitch);
 		void TextSaveAndPublishSettings(const DataModel::Text* const text);
 		void TrackSaveAndPublishSettings(const DataModel::Track* const track);
@@ -1219,6 +1266,21 @@ class Manager
 		bool CheckLayoutPositionFree(const DataModel::LayoutItem::LayoutPosition posX,
 			const DataModel::LayoutItem::LayoutPosition posY,
 			const DataModel::LayoutItem::LayoutPosition posZ,
+			std::string& result,
+			const std::map<ObjectID, Type*>& layoutVector, std::mutex& mutex) const;
+
+		// Same as CheckPositionFree, but items in ignoredItems are treated as not existing.
+		bool CheckPositionFreeIgnoring(const DataModel::LayoutItem::LayoutPosition posX,
+			const DataModel::LayoutItem::LayoutPosition posY,
+			const DataModel::LayoutItem::LayoutPosition posZ,
+			const std::vector<const DataModel::LayoutItem*>& ignoredItems,
+			std::string& result) const;
+
+		template<class Type>
+		bool CheckLayoutPositionFree(const DataModel::LayoutItem::LayoutPosition posX,
+			const DataModel::LayoutItem::LayoutPosition posY,
+			const DataModel::LayoutItem::LayoutPosition posZ,
+			const std::vector<const DataModel::LayoutItem*>& ignoredItems,
 			std::string& result,
 			const std::map<ObjectID, Type*>& layoutVector, std::mutex& mutex) const;
 
@@ -1284,6 +1346,17 @@ class Manager
 					storage->Save(*content);
 				}
 				delete content;
+			}
+		}
+
+		template<class Key, class Value>
+		void SaveAllMapEntries(std::map<Key,Value*>& m, std::mutex& x)
+		{
+			std::lock_guard<std::mutex> Guard(x);
+			Storage::TransactionGuard transactionGuard(storage);
+			for (typename std::map<Key,Value*>::iterator it = m.begin(); it != m.end(); ++it)
+			{
+				storage->Save(*(it->second));
 			}
 		}
 
@@ -1484,11 +1557,12 @@ class Manager
 		// storage
 		Storage::StorageHandler* storage;
 
+		std::string defaultClientUrl;
 		StartupInitLocos startupInitLocos;
 		DataModel::AccessoryPulseDuration defaultAccessoryDuration;
+		bool executeAccessory;
 		bool autoAddFeedback;
 		bool stopOnFeedbackInFreeTrack;
-		bool executeAccessory;
 		DataModel::SelectRouteApproach selectRouteApproach;
 		DataModel::Loco::NrOfTracksToReserve nrOfTracksToReserve;
 

@@ -20,8 +20,12 @@ along with RailControl; see the file LICENCE. If not see
 
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "ControlInterface.h"
 #include "DataModel/LocoFunctions.h"
@@ -33,7 +37,7 @@ along with RailControl; see the file LICENCE. If not see
 
 namespace Hardware
 {
-	class HardwareHandler: public ControlInterface
+	class HardwareHandler final: public ControlInterface
 	{
 		public:
 			HardwareHandler() = delete;
@@ -43,7 +47,9 @@ namespace Hardware
 			inline HardwareHandler(const HardwareParams* params)
 			:	ControlInterface(ControlTypeHardware),
 				instance(nullptr),
-				params(*params)
+				params(*params),
+				restartRunning(false),
+				capabilities(Hardware::CapabilityNone)
 			{
 				Init();
 			}
@@ -51,6 +57,7 @@ namespace Hardware
 			inline ~HardwareHandler()
 			{
 				std::lock_guard<std::mutex> guard(handlerMutex);
+				JoinRestartThread();
 				Close();
 			}
 
@@ -66,6 +73,7 @@ namespace Hardware
 			inline void ReInit(const HardwareParams* params) override
 			{
 				std::lock_guard<std::mutex> guard(handlerMutex);
+				JoinRestartThread();
 				Close();
 				this->params = *params;
 				Init();
@@ -79,16 +87,41 @@ namespace Hardware
 				return params.GetControlID();
 			}
 
-			const std::string& GetName() const override;
+			inline const std::string& GetName() const override
+			{
+				if (!instance)
+				{
+					return Unknown;
+				}
+				return instance->GetFullName();
+			}
 
-			const std::string& GetShortName() const override;
+			inline const std::string& GetShortName() const override
+			{
+				if (!instance)
+				{
+					return Unknown;
+				}
+				return instance->GetShortName();
+			}
 
-			void AccessoryProtocols(std::vector<Protocol>& protocols) const override;
-			bool AccessoryProtocolSupported(Protocol protocol) const override;
+			inline void AccessoryProtocols(std::vector<Protocol>& protocols) const override
+			{
+				protocols = accessoryProtocols;
+			}
+
+			inline bool AccessoryProtocolSupported(Protocol protocol) const override
+			{
+				return (std::find(accessoryProtocols.begin(), accessoryProtocols.end(), protocol) != accessoryProtocols.end());
+			}
+
 			void AccessoryState(const ControlType controlType, const DataModel::Accessory* accessory) override;
 
 			void Booster(const ControlType controlType, BoosterState status) override;
-			Hardware::Capabilities GetCapabilities() const override;
+			inline Hardware::Capabilities GetCapabilities() const override
+			{
+				return capabilities;
+			}
 
 			void LocoBaseSpeed(const ControlType controlType,
 				const ControlID controlID,
@@ -132,9 +165,15 @@ namespace Hardware
 				const Orientation orientation,
 				const std::vector<DataModel::LocoFunctionEntry>& functions) override;
 
-			void LocoProtocols(std::vector<Protocol>& protocols) const override;
+			inline void LocoProtocols(std::vector<Protocol>& protocols) const override
+			{
+				protocols = locoProtocols;
+			}
 
-			bool LocoProtocolSupported(Protocol protocol) const override;
+			inline bool LocoProtocolSupported(Protocol protocol) const override
+			{
+				return (std::find(locoProtocols.begin(), locoProtocols.end(), protocol) != locoProtocols.end());
+			}
 
 			void LocoSettings(const LocoID locoId,
 				const std::string& name,
@@ -214,9 +253,27 @@ namespace Hardware
 			HardwareParams params;
 			std::mutex handlerMutex;
 
+			// restart of the hardware instance in the background (see CheckHealth())
+			std::atomic<bool> restartRunning;
+			std::thread restartThread;
+
+			// Capabilities and protocols depend only on the hardware type and never change.
+			// They are read once in Init(), so they are also available while the instance
+			// is being restarted (instance == nullptr) and the control does not disappear from
+			// the lists of the clients (e.g. control selection of the edit popups) during a reconnect.
+			Hardware::Capabilities capabilities;
+			std::vector<Protocol> locoProtocols;
+			std::vector<Protocol> accessoryProtocols;
+
 			static const std::string Unknown;
 
+			static HardwareInterface* CreateInstance(const HardwareParams* hardwareParams);
+
 			void Init();
+
+			void JoinRestartThread();
+
+			void RestartWorker();
 
 			void Close();
 

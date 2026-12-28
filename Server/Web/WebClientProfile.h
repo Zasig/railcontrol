@@ -26,23 +26,23 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/Profile.h"
 #include "Manager.h"
 #include "Server/Web/HtmlTag.h"
+#include "Server/Web/WebClientBase.h"
 
 namespace Server { namespace Web
 {
-	class WebClient;
-
-	class WebClientProfile
+	class WebClientProfile : public WebClientBase
 	{
 		public:
 			WebClientProfile() = delete;
 			WebClientProfile(const WebClientProfile&) = delete;
 			WebClientProfile& operator=(const WebClientProfile&) = delete;
 
-			inline WebClientProfile(Manager& manager, WebClient& client)
-			:	manager(manager),
-				client(client)
+			inline WebClientProfile(Manager& manager, WebClientReply& client, Logger::Logger* logger)
+			:	WebClientBase(manager, client, logger)
 			{
 			}
+
+			void RegisterCommands(WebClientCommands& commands) override;
 
 			void HandleProfileEdit(const std::map<std::string,std::string>& arguments);
 			void HandleProfileSave(const std::map<std::string,std::string>& arguments);
@@ -56,8 +56,5 @@ namespace Server { namespace Web
 
 		private:
 			HtmlTag HtmlTagEvent(const unsigned int number, const DataModel::Profile::Event& event) const;
-
-			Manager& manager;
-			WebClient& client;
 	};
 }} // namespace Server::Web

@@ -38,7 +38,7 @@
 ### Rules
 
 - Hardware and servers are **always and only** accessed via `ControlInterface`.
-- Do **not** modify the `Manager` unless explicitly requested.
+- Before making any changes to Manager or the WebClient command interface, explain exactly what you intend to change and why. Wait for my explicit approval before proceeding.
 
 ## General Guidelines
 

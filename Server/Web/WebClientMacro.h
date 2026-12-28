@@ -24,25 +24,26 @@ along with RailControl; see the file LICENCE. If not see
 #include <string>
 
 #include "Manager.h"
+#include "Server/Web/WebClientBase.h"
 
 namespace Server { namespace Web
 {
-	class WebClient;
 	class WebClientRoute;
 
-	class WebClientMacro
+	class WebClientMacro : public WebClientBase
 	{
 		public:
 			WebClientMacro() = delete;
 			WebClientMacro(const WebClientMacro&) = delete;
 			WebClientMacro& operator=(const WebClientMacro&) = delete;
 
-			inline WebClientMacro(Manager& manager, WebClient& client, WebClientRoute& route)
-			:	manager(manager),
-				client(client),
+			inline WebClientMacro(Manager& manager, WebClientReply& client, Logger::Logger* logger, WebClientRoute& route)
+			:	WebClientBase(manager, client, logger),
 				route(route)
 			{
 			}
+
+			void RegisterCommands(WebClientCommands& commands) override;
 
 			void HandleMacroEdit(const std::map<std::string,std::string>& arguments);
 			void HandleMacroSave(const std::map<std::string,std::string>& arguments);
@@ -52,8 +53,6 @@ namespace Server { namespace Web
 			void HandleMacroExecute(const std::map<std::string,std::string>& arguments);
 
 		private:
-			Manager& manager;
-			WebClient& client;
 			WebClientRoute& route;
 	};
 }} // namespace Server::Web

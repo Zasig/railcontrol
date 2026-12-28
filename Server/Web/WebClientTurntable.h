@@ -24,23 +24,23 @@ along with RailControl; see the file LICENCE. If not see
 #include <string>
 
 #include "Manager.h"
+#include "Server/Web/WebClientBase.h"
 
 namespace Server { namespace Web
 {
-	class WebClient;
-
-	class WebClientTurntable
+	class WebClientTurntable : public WebClientBase
 	{
 		public:
 			WebClientTurntable() = delete;
 			WebClientTurntable(const WebClientTurntable&) = delete;
 			WebClientTurntable& operator=(const WebClientTurntable&) = delete;
 
-			inline WebClientTurntable(Manager& manager, WebClient& client)
-			:	manager(manager),
-				client(client)
+			inline WebClientTurntable(Manager& manager, WebClientReply& client, Logger::Logger* logger)
+			:	WebClientBase(manager, client, logger)
 			{
 			}
+
+			void RegisterCommands(WebClientCommands& commands) override;
 
 			void HandleTurntableEdit(const std::map<std::string,std::string>& arguments);
 			void HandleTurntableSave(const std::map<std::string,std::string>& arguments);
@@ -50,9 +50,5 @@ namespace Server { namespace Web
 			void HandleTurntableGet(const std::map<std::string,std::string>& arguments);
 			void HandleTurntableState(const std::map<std::string,std::string>& arguments);
 			void HandleTurntableRelease(const std::map<std::string,std::string>& arguments);
-
-		private:
-			Manager& manager;
-			WebClient& client;
 	};
 }} // namespace Server::Web

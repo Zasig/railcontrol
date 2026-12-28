@@ -67,11 +67,12 @@ Manager::Manager(Config& config)
 	boosterState(BoosterStateStop),
 	lastMfxSid(0),
 	storage(nullptr),
+	defaultClientUrl(),
 	startupInitLocos(StartupInitLocosAll),
 	defaultAccessoryDuration(DataModel::DefaultAccessoryPulseDuration),
+	executeAccessory(true),
 	autoAddFeedback(false),
 	stopOnFeedbackInFreeTrack(true),
-	executeAccessory(true),
 	selectRouteApproach(DataModel::SelectRouteRandom),
 	nrOfTracksToReserve(DataModel::Loco::ReserveOne),
 	run(false),
@@ -104,13 +105,14 @@ Manager::Manager(Config& config)
 		return;
 	}
 
-	Logger::Logger::SetLogLevel(static_cast<Logger::Logger::Level>(Utils::Integer::StringToInteger(storage->GetSetting("LogLevel"), Logger::Logger::LevelInfo)));
 	Languages::SetDefaultLanguage(static_cast<Languages::Language>(Utils::Integer::StringToInteger(storage->GetSetting("Language"), Languages::EN)));
+	Logger::Logger::SetLogLevel(static_cast<Logger::Logger::Level>(Utils::Integer::StringToInteger(storage->GetSetting("LogLevel"), Logger::Logger::LevelInfo)));
+	defaultClientUrl = storage->GetSetting("DefaultClientUrl");
 	startupInitLocos = static_cast<StartupInitLocos>(Utils::Integer::StringToInteger(storage->GetSetting("StartupInitLocos"), StartupInitLocosAll));
 	defaultAccessoryDuration = Utils::Integer::StringToInteger(storage->GetSetting("DefaultAccessoryDuration"), 250);
+	executeAccessory = Utils::Utils::StringToBool(storage->GetSetting("ExecuteAccessory"), true);
 	autoAddFeedback = Utils::Utils::StringToBool(storage->GetSetting("AutoAddFeedback"));
 	stopOnFeedbackInFreeTrack = Utils::Utils::StringToBool(storage->GetSetting("StopOnFeedbackInFreeTrack"), true);
-	executeAccessory = Utils::Utils::StringToBool(storage->GetSetting("ExecuteAccessory"), true);
 	selectRouteApproach = static_cast<DataModel::SelectRouteApproach>(Utils::Integer::StringToInteger(storage->GetSetting("SelectRouteApproach")));
 	nrOfTracksToReserve = static_cast<DataModel::Loco::NrOfTracksToReserve>(Utils::Integer::StringToInteger(storage->GetSetting("NrOfTracksToReserve"), 2));
 	lastMfxSid = static_cast<Address>(Utils::Integer::StringToInteger(storage->GetSetting("LastMfxSid"), 0));
@@ -137,7 +139,6 @@ Manager::Manager(Config& config)
 	else if (cs2tcpserver || cs2udpserver)
 	{
 		controls[ControlIdCS2Server] = new Server::CS2::CS2Server(*this, cs2tcpserver, cs2udpserver);
-		serverEnabled = true;
 	}
 
 	// the firmware update mode must be active before the hardware starts,
@@ -1098,6 +1099,27 @@ Loco* Manager::GetLocoByMatchKey(const ControlID controlId, const string& matchK
 		}
 	}
 	return nullptr;
+}
+
+std::string Manager::GetLocoNameUsingAddress(const ControlID controlID,
+	const Protocol protocol,
+	const Address address,
+	const LocoID exclude) const
+{
+	std::lock_guard<std::mutex> guard(locoMutex);
+	for (const std::pair<const LocoID,Loco*>& l : locos)
+	{
+		if (l.first == exclude)
+		{
+			continue;
+		}
+		const Loco* loco = l.second;
+		if ((loco->GetControlID() == controlID) && (loco->GetProtocol() == protocol) && (loco->GetAddress() == address))
+		{
+			return loco->GetName();
+		}
+	}
+	return std::string();
 }
 
 void Manager::LocoRemoveMatchKey(const LocoID locoId)
@@ -2691,6 +2713,80 @@ Accessory* Manager::GetAccessory(const ControlID controlID,
 	return nullptr;
 }
 
+std::string Manager::GetAccessoryBaseNameUsingAddresses(const ControlID controlID,
+	const Protocol protocol,
+	const std::vector<Address>& addresses,
+	const DataModel::ObjectIdentifier& exclude) const
+{
+	{
+		std::lock_guard<std::mutex> guard(accessoryMutex);
+		for (const std::pair<const AccessoryID,Accessory*>& a : accessories)
+		{
+			const Accessory* accessory = a.second;
+			if ((exclude.GetObjectType() == ObjectTypeAccessory) && (exclude.GetObjectID() == a.first))
+			{
+				continue;
+			}
+			if ((accessory->GetControlID() != controlID) || (accessory->GetProtocol() != protocol))
+			{
+				continue;
+			}
+			for (const Address address : addresses)
+			{
+				if (accessory->GetAddress() == address)
+				{
+					return accessory->GetName();
+				}
+			}
+		}
+	}
+	{
+		std::lock_guard<std::mutex> guard(switchMutex);
+		for (const std::pair<const SwitchID,Switch*>& s : switches)
+		{
+			const Switch* mySwitch = s.second;
+			if ((exclude.GetObjectType() == ObjectTypeSwitch) && (exclude.GetObjectID() == s.first))
+			{
+				continue;
+			}
+			if ((mySwitch->GetControlID() != controlID) || (mySwitch->GetProtocol() != protocol))
+			{
+				continue;
+			}
+			for (const Address address : addresses)
+			{
+				if (mySwitch->UsesAddress(address))
+				{
+					return mySwitch->GetName();
+				}
+			}
+		}
+	}
+	{
+		std::lock_guard<std::mutex> guard(signalMutex);
+		for (const std::pair<const SignalID,Signal*>& s : signals)
+		{
+			const Signal* signal = s.second;
+			if ((exclude.GetObjectType() == ObjectTypeSignal) && (exclude.GetObjectID() == s.first))
+			{
+				continue;
+			}
+			if ((signal->GetControlID() != controlID) || (signal->GetProtocol() != protocol))
+			{
+				continue;
+			}
+			for (const Address address : addresses)
+			{
+				if (signal->UsesAddress(address))
+				{
+					return signal->GetName();
+				}
+			}
+		}
+	}
+	return std::string();
+}
+
 const std::string& Manager::GetAccessoryName(const AccessoryID accessoryID) const
 {
 	std::lock_guard<std::mutex> guard(accessoryMutex);
@@ -3502,12 +3598,34 @@ bool Manager::TrackSave(TrackID trackID,
 		track->SetName(newMain->GetName() + "_ext_" + to_string(trackID));
 	}
 	track->AssignFeedbacks(newFeedbacks);
+
+	// collect old and new signals, their track highlighting has to be updated
+	std::set<SignalID> changedSignals;
+	for (const Relation* const signalRelation : track->GetSignals())
+	{
+		changedSignals.insert(signalRelation->ObjectID2());
+	}
+	for (const Relation* const signalRelation : newSignals)
+	{
+		changedSignals.insert(signalRelation->ObjectID2());
+	}
+
 	track->AssignSignals(newSignals);
 	track->SetSelectRouteApproach(selectRouteApproach);
 	track->SetAllowLocoTurn(allowLocoTurn);
 	track->SetReleaseWhenFree(releaseWhenFree);
 
 	TrackSaveAndPublishSettings(track);
+
+	for (const SignalID signalID : changedSignals)
+	{
+		const Signal* const signal = GetSignal(signalID);
+		if (signal)
+		{
+			// the track assignment is stored with the track, so the signal itself must not be saved
+			SignalPublishSettings(signal);
+		}
+	}
 	return true;
 }
 
@@ -3556,6 +3674,56 @@ bool Manager::TrackRotate(const TrackID trackID,
 
 	TrackSaveAndPublishSettings(track);
 	return true;
+}
+
+bool Manager::TrackChangeType(const TrackID trackID,
+	const bool forward,
+	string& result)
+{
+	Track* track = GetTrack(trackID);
+	if (!track)
+	{
+		result = Languages::GetText(Languages::TextTrackDoesNotExist);
+		return false;
+	}
+
+	const unsigned int typeCount = static_cast<unsigned int>(TrackTypeCrossingSymetric) + 1;
+	unsigned int type = static_cast<unsigned int>(track->GetTrackType());
+	for (unsigned int i = 1; i < typeCount; ++i)
+	{
+		type = forward ? ((type + 1) % typeCount) : ((type + typeCount - 1) % typeCount);
+		const TrackType newType = static_cast<TrackType>(type);
+		LayoutItemSize newHeight;
+		switch (newType)
+		{
+			case TrackTypeTurn:
+			case TrackTypeTunnelEnd:
+				newHeight = LayoutItem::Height1;
+				break;
+
+			case TrackTypeCrossingLeft:
+			case TrackTypeCrossingRight:
+			case TrackTypeCrossingSymetric:
+				newHeight = LayoutItem::Height2;
+				break;
+
+			default:
+				newHeight = track->GetHeight();
+				break;
+		}
+
+		if (!CheckLayoutItemPosition(track, track->GetPosX(), track->GetPosY(), track->GetPosZ(), LayoutItem::Width1, newHeight, track->GetRotation(), result))
+		{
+			continue;
+		}
+
+		track->SetTrackType(newType);
+		track->SetHeight(newHeight);
+
+		TrackSaveAndPublishSettings(track);
+		return true;
+	}
+	return false;
 }
 
 void Manager::TrackSaveAndPublishSettings(const Track* const track)
@@ -4058,7 +4226,7 @@ bool Manager::RouteSave(RouteID routeID,
 	}
 
 	// if we have a new object we have to update routeID
-	if (routeID == 0)
+	if (routeID == RouteNone)
 	{
 		routeID = route->GetID();
 		for (auto atLock : relationsAtLock)
@@ -4068,6 +4236,10 @@ bool Manager::RouteSave(RouteID routeID,
 		for (auto atUnlock : relationsAtUnlock)
 		{
 			atUnlock->ObjectID1(routeID);
+		}
+		for (DataModel::Relation* condition : conditions)
+		{
+			condition->ObjectID1(routeID);
 		}
 	}
 
@@ -4733,6 +4905,11 @@ void Manager::SignalSaveAndPublishSettings(const Signal* const signal)
 		storage->Save(*signal);
 	}
 
+	SignalPublishSettings(signal);
+}
+
+void Manager::SignalPublishSettings(const Signal* const signal)
+{
 	std::lock_guard<std::mutex> guard(controlMutex);
 	for (auto& control : controls)
 	{
@@ -6873,6 +7050,100 @@ void Manager::LocoBaseStopAllImmediately(const ControlType controlType)
 	}
 }
 
+bool Manager::IsAnyLocoBaseInAutoMode(string& locoBaseName) const
+{
+	{
+		std::lock_guard<std::mutex> guard(locoMutex);
+		for (const std::pair<const LocoID,Loco*>& loco : locos)
+		{
+			if (!loco.second->IsInManualMode())
+			{
+				locoBaseName = loco.second->GetName();
+				return true;
+			}
+		}
+	}
+	{
+		std::lock_guard<std::mutex> guard(multipleUnitMutex);
+		for (const std::pair<const LocoID,MultipleUnit*>& multipleUnit : multipleUnits)
+		{
+			if (!multipleUnit.second->IsInManualMode())
+			{
+				locoBaseName = multipleUnit.second->GetName();
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool Manager::ExportDatabase(string& dump, string& result)
+{
+	if (!storage)
+	{
+		result = Languages::GetText(Languages::TextUnableToExportDatabase);
+		return false;
+	}
+
+	string locoBaseName;
+	if (IsAnyLocoBaseInAutoMode(locoBaseName))
+	{
+		result = Logger::Logger::Format(Languages::GetText(Languages::TextCanNotExportLocoInAutomode), locoBaseName);
+		logger->Warning(Languages::TextCanNotExportLocoInAutomode, locoBaseName);
+		return false;
+	}
+
+	logger->Info(Languages::TextExportingDatabase);
+
+	// save the actual state of all objects so that the export is up to date
+	{
+		std::lock_guard<std::mutex> guard(hardwareMutex);
+		Storage::TransactionGuard transactionGuard(storage);
+		for (const std::pair<const ControlID,HardwareParams*>& hardwareParam : hardwareParams)
+		{
+			storage->Save(*(hardwareParam.second));
+		}
+	}
+	SaveAllMapEntries(layers, layerMutex);
+	SaveAllMapEntries(texts, textMutex);
+	SaveAllMapEntries(accessories, accessoryMutex);
+	SaveAllMapEntries(feedbacks, feedbackMutex);
+	SaveAllMapEntries(signals, signalMutex);
+	SaveAllMapEntries(tracks, trackMutex);
+	SaveAllMapEntries(switches, switchMutex);
+	SaveAllMapEntries(clusters, clusterMutex);
+	SaveAllMapEntries(routes, routeMutex);
+	SaveAllMapEntries(counters, counterMutex);
+	SaveAllMapEntries(turntables, turntableMutex);
+	SaveAllMapEntries(macros, macroMutex);
+	SaveAllMapEntries(journeys, journeyMutex);
+	SaveAllMapEntries(timetables, timetableMutex);
+	SaveAllMapEntries(profiles, profileMutex);
+	SaveAllMapEntries(wagons, wagonMutex);
+	SaveAllMapEntries(locos, locoMutex);
+	SaveAllMapEntries(multipleUnits, multipleUnitMutex);
+
+	const bool exported = storage->Export(dump);
+	if (!exported)
+	{
+		result = Languages::GetText(Languages::TextUnableToExportDatabase);
+		logger->Error(Languages::TextUnableToExportDatabase);
+		return false;
+	}
+
+	// a loco may have been started while saving: then the export is not consistent
+	if (IsAnyLocoBaseInAutoMode(locoBaseName))
+	{
+		dump.clear();
+		result = Logger::Logger::Format(Languages::GetText(Languages::TextCanNotExportLocoInAutomode), locoBaseName);
+		logger->Warning(Languages::TextCanNotExportLocoInAutomode, locoBaseName);
+		return false;
+	}
+
+	logger->Info(Languages::TextDatabaseExported);
+	return true;
+}
+
 bool Manager::LocoBaseAddTimeTable(const ObjectIdentifier& locoBaseIdentifier,
 	const RouteID routeID,
 	const bool automode)
@@ -7524,7 +7795,25 @@ bool Manager::CheckPositionFree(const LayoutPosition posX, const LayoutPosition 
 		&& CheckLayoutPositionFree(posX, posY, posZ, result, routes, routeMutex)
 		&& CheckLayoutPositionFree(posX, posY, posZ, result, signals, signalMutex)
 		&& CheckLayoutPositionFree(posX, posY, posZ, result, texts, textMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, result, counters, counterMutex)
 		&& CheckLayoutPositionFree(posX, posY, posZ, result, turntables, turntableMutex);
+}
+
+bool Manager::CheckPositionFreeIgnoring(const LayoutPosition posX,
+	const LayoutPosition posY,
+	const LayoutPosition posZ,
+	const vector<const LayoutItem*>& ignoredItems,
+	string& result) const
+{
+	return CheckLayoutPositionFree(posX, posY, posZ, ignoredItems, result, accessories, accessoryMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, ignoredItems, result, tracks, trackMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, ignoredItems, result, feedbacks, feedbackMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, ignoredItems, result, switches, switchMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, ignoredItems, result, routes, routeMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, ignoredItems, result, signals, signalMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, ignoredItems, result, texts, textMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, ignoredItems, result, counters, counterMutex)
+		&& CheckLayoutPositionFree(posX, posY, posZ, ignoredItems, result, turntables, turntableMutex);
 }
 
 bool Manager::CheckPositionFree(const LayoutPosition posX,
@@ -7650,6 +7939,33 @@ bool Manager::CheckLayoutPositionFree(const LayoutPosition posX, const LayoutPos
 	std::lock_guard<std::mutex> guard(mutex);
 	for (auto& layout : layoutVector)
 	{
+		if (layout.second->CheckPositionFree(posX, posY, posZ))
+		{
+			continue;
+		}
+		result.assign(Logger::Logger::Format(Languages::GetText(Languages::TextPositionAlreadyInUse), static_cast<int>(posX), static_cast<int>(posY), static_cast<int>(posZ), layout.second->GetLayoutType(), layout.second->GetName()));
+		return false;
+	}
+	return true;
+}
+
+template<class Type>
+bool Manager::CheckLayoutPositionFree(const LayoutPosition posX,
+	const LayoutPosition posY,
+	const LayoutPosition posZ,
+	const vector<const LayoutItem*>& ignoredItems,
+	string& result,
+	const map<ObjectID, Type*>& layoutVector,
+	std::mutex& mutex) const
+{
+	std::lock_guard<std::mutex> guard(mutex);
+	for (const pair<const ObjectID, Type*>& layout : layoutVector)
+	{
+		const LayoutItem* const item = layout.second;
+		if (std::find(ignoredItems.begin(), ignoredItems.end(), item) != ignoredItems.end())
+		{
+			continue;
+		}
 		if (layout.second->CheckPositionFree(posX, posY, posZ))
 		{
 			continue;
@@ -7876,25 +8192,27 @@ bool Manager::SoundSettingsSave(const string& device, const string& directory)
 }
 
 bool Manager::SettingsSave(const Languages::Language language,
+	const Logger::Logger::Level logLevel,
+	const std::string& defaultClientUrl,
 	const StartupInitLocos startupInitLocos,
 	const DataModel::AccessoryPulseDuration duration,
+	const bool executeAccessoryAlways,
 	const bool autoAddFeedback,
 	const bool stopOnFeedbackInFreeTrack,
-	const bool executeAccessoryAlways,
 	const DataModel::SelectRouteApproach selectRouteApproach,
-	const DataModel::Loco::NrOfTracksToReserve nrOfTracksToReserve,
-	const Logger::Logger::Level logLevel
+	const DataModel::Loco::NrOfTracksToReserve nrOfTracksToReserve
 	)
 {
 	Languages::SetDefaultLanguage(language);
+	Logger::Logger::SetLogLevel(logLevel);
+	this->defaultClientUrl = defaultClientUrl;
 	this->startupInitLocos = startupInitLocos;
 	this->defaultAccessoryDuration = duration;
+	this->executeAccessory = executeAccessoryAlways;
 	this->autoAddFeedback = autoAddFeedback;
 	this->stopOnFeedbackInFreeTrack = stopOnFeedbackInFreeTrack;
-	this->executeAccessory = executeAccessoryAlways;
 	this->selectRouteApproach = selectRouteApproach;
 	this->nrOfTracksToReserve = nrOfTracksToReserve;
-	Logger::Logger::SetLogLevel(logLevel);
 
 	if (!storage)
 	{
@@ -7902,14 +8220,15 @@ bool Manager::SettingsSave(const Languages::Language language,
 	}
 	Storage::TransactionGuard guard(storage);
 	storage->SaveSetting("Language", std::to_string(static_cast<int>(language)));
+	storage->SaveSetting("LogLevel", std::to_string(static_cast<int>(logLevel)));
+	storage->SaveSetting("DefaultClientUrl", defaultClientUrl);
 	storage->SaveSetting("StartupInitLocos", std::to_string(static_cast<int>(startupInitLocos)));
 	storage->SaveSetting("DefaultAccessoryDuration", std::to_string(duration));
+	storage->SaveSetting("ExecuteAccessory", std::to_string(executeAccessory));
 	storage->SaveSetting("AutoAddFeedback", std::to_string(autoAddFeedback));
 	storage->SaveSetting("StopOnFeedbackInFreeTrack", std::to_string(stopOnFeedbackInFreeTrack));
-	storage->SaveSetting("ExecuteAccessory", std::to_string(executeAccessory));
 	storage->SaveSetting("SelectRouteApproach", std::to_string(static_cast<int>(selectRouteApproach)));
 	storage->SaveSetting("NrOfTracksToReserve", std::to_string(static_cast<int>(nrOfTracksToReserve)));
-	storage->SaveSetting("LogLevel", std::to_string(static_cast<int>(logLevel)));
 	return true;
 }
 
@@ -8204,6 +8523,232 @@ bool Manager::LayoutItemNewPosition(const DataModel::ObjectIdentifier& identifie
 		default:
 			return false;
 	}
+}
+
+bool Manager::LayoutItemsMove(const vector<ObjectIdentifier>& identifiers,
+	const LayoutPosition deltaX,
+	const LayoutPosition deltaY,
+	string& result)
+{
+	if ((deltaX == 0) && (deltaY == 0))
+	{
+		return true;
+	}
+
+	// collect all items, ignore duplicates
+	vector<pair<ObjectType,LayoutItem*>> items;
+	vector<const LayoutItem*> groupItems;
+	for (const ObjectIdentifier& identifier : identifiers)
+	{
+		const ObjectType type = identifier.GetObjectType();
+		const ObjectID id = identifier.GetObjectID();
+		LayoutItem* item = nullptr;
+		switch (type)
+		{
+			case ObjectTypeAccessory:
+				item = GetAccessory(id);
+				if (item == nullptr)
+				{
+					result = Languages::GetText(Languages::TextAccessoryDoesNotExist);
+					return false;
+				}
+				break;
+
+			case ObjectTypeFeedback:
+				item = GetFeedback(id);
+				if (item == nullptr)
+				{
+					result = Languages::GetText(Languages::TextFeedbackDoesNotExist);
+					return false;
+				}
+				break;
+
+			case ObjectTypeRoute:
+				item = GetRoute(id);
+				if (item == nullptr)
+				{
+					result = Languages::GetText(Languages::TextRouteDoesNotExist);
+					return false;
+				}
+				break;
+
+			case ObjectTypeSignal:
+				item = GetSignal(id);
+				if (item == nullptr)
+				{
+					result = Languages::GetText(Languages::TextSignalDoesNotExist);
+					return false;
+				}
+				break;
+
+			case ObjectTypeSwitch:
+				item = GetSwitch(id);
+				if (item == nullptr)
+				{
+					result = Languages::GetText(Languages::TextSwitchDoesNotExist);
+					return false;
+				}
+				break;
+
+			case ObjectTypeText:
+				item = GetText(id);
+				if (item == nullptr)
+				{
+					result = Languages::GetText(Languages::TextTextDoesNotExist);
+					return false;
+				}
+				break;
+
+			case ObjectTypeTrack:
+				item = GetTrack(id);
+				if (item == nullptr)
+				{
+					result = Languages::GetText(Languages::TextTrackDoesNotExist);
+					return false;
+				}
+				break;
+
+			case ObjectTypeCounter:
+				item = GetCounter(id);
+				if (item == nullptr)
+				{
+					result = Languages::GetText(Languages::TextCounterDoesNotExist);
+					return false;
+				}
+				break;
+
+			case ObjectTypeTurntable:
+				item = GetTurntable(id);
+				if (item == nullptr)
+				{
+					result = Languages::GetText(Languages::TextTurntableDoesNotExist);
+					return false;
+				}
+				break;
+
+			default:
+				result = Languages::GetText(Languages::TextUnableToCalculatePosition);
+				return false;
+		}
+
+		if (std::find(groupItems.begin(), groupItems.end(), item) != groupItems.end())
+		{
+			continue;
+		}
+		items.push_back(pair<ObjectType,LayoutItem*>(type, item));
+		groupItems.push_back(item);
+	}
+
+	if (items.empty())
+	{
+		return true;
+	}
+
+	// phase 1: check all new positions, items of the group are treated as free
+	const int maxPosition = static_cast<int>(std::numeric_limits<LayoutPosition>::max());
+	for (const pair<ObjectType,LayoutItem*>& entry : items)
+	{
+		const LayoutItem* const item = entry.second;
+		if (item->GetVisible() != LayoutItem::VisibleYes)
+		{
+			result = Languages::GetText(Languages::TextUnableToCalculatePosition);
+			return false;
+		}
+
+		const int newPosX = static_cast<int>(item->GetPosX()) + static_cast<int>(deltaX);
+		const int newPosY = static_cast<int>(item->GetPosY()) + static_cast<int>(deltaY);
+		if ((newPosX < 0) || (newPosY < 0) || (newPosX > maxPosition) || (newPosY > maxPosition))
+		{
+			result = Languages::GetText(Languages::TextUnableToCalculatePosition);
+			return false;
+		}
+
+		LayoutPosition x;
+		LayoutPosition y;
+		LayoutItemSize w;
+		LayoutItemSize h;
+		const bool mapped = LayoutItem::MapPosition(static_cast<LayoutPosition>(newPosX),
+			static_cast<LayoutPosition>(newPosY),
+			item->GetWidth(),
+			item->GetHeight(),
+			item->GetRotation(),
+			x, y, w, h);
+		if ((!mapped) || (w == 0) || (h == 0))
+		{
+			result = Languages::GetText(Languages::TextUnableToCalculatePosition);
+			return false;
+		}
+
+		const int endX = static_cast<int>(x) + static_cast<int>(w);
+		const int endY = static_cast<int>(y) + static_cast<int>(h);
+		if ((endX - 1 > maxPosition) || (endY - 1 > maxPosition))
+		{
+			result = Languages::GetText(Languages::TextUnableToCalculatePosition);
+			return false;
+		}
+
+		for (int ix = x; ix < endX; ++ix)
+		{
+			for (int iy = y; iy < endY; ++iy)
+			{
+				if (!CheckPositionFreeIgnoring(static_cast<LayoutPosition>(ix), static_cast<LayoutPosition>(iy), item->GetPosZ(), groupItems, result))
+				{
+					return false;
+				}
+			}
+		}
+	}
+
+	// phase 2: move all items, save and publish
+	for (const pair<ObjectType,LayoutItem*>& entry : items)
+	{
+		LayoutItem* const item = entry.second;
+		item->SetPosX(static_cast<LayoutPosition>(item->GetPosX() + deltaX));
+		item->SetPosY(static_cast<LayoutPosition>(item->GetPosY() + deltaY));
+
+		switch (entry.first)
+		{
+			case ObjectTypeAccessory:
+				AccessorySaveAndPublishSettings(static_cast<Accessory*>(item));
+				break;
+
+			case ObjectTypeFeedback:
+				FeedbackSaveAndPublishSettings(static_cast<Feedback*>(item));
+				break;
+
+			case ObjectTypeRoute:
+				RouteSaveAndPublishSettings(static_cast<Route*>(item));
+				break;
+
+			case ObjectTypeSignal:
+				SignalSaveAndPublishSettings(static_cast<Signal*>(item));
+				break;
+
+			case ObjectTypeSwitch:
+				SwitchSaveAndPublishSettings(static_cast<Switch*>(item));
+				break;
+
+			case ObjectTypeText:
+				TextSaveAndPublishSettings(static_cast<Text*>(item));
+				break;
+
+			case ObjectTypeTrack:
+				TrackSaveAndPublishSettings(static_cast<Track*>(item));
+				break;
+
+			case ObjectTypeCounter:
+				CounterSaveAndPublishSettings(static_cast<Counter*>(item));
+				break;
+
+			case ObjectTypeTurntable:
+				TurntableSaveAndPublishSettings(static_cast<Turntable*>(item));
+				break;
+
+			default:
+				break;
+		}
+	}
+	return true;
 }
 
 LocoConfig Manager::GetLocoOfServerAddress(const Address serverAddress) const

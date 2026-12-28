@@ -29,23 +29,23 @@ along with RailControl; see the file LICENCE. If not see
 #include "DataModel/TimetableRunner.h"
 #include "Manager.h"
 #include "Server/Web/HtmlTag.h"
+#include "Server/Web/WebClientBase.h"
 
 namespace Server { namespace Web
 {
-	class WebClient;
-
-	class WebClientTimetable
+	class WebClientTimetable : public WebClientBase
 	{
 		public:
 			WebClientTimetable() = delete;
 			WebClientTimetable(const WebClientTimetable&) = delete;
 			WebClientTimetable& operator=(const WebClientTimetable&) = delete;
 
-			inline WebClientTimetable(Manager& manager, WebClient& client)
-			:	manager(manager),
-				client(client)
+			inline WebClientTimetable(Manager& manager, WebClientReply& client, Logger::Logger* logger)
+			:	WebClientBase(manager, client, logger)
 			{
 			}
+
+			void RegisterCommands(WebClientCommands& commands) override;
 
 			void HandleTimetableEdit(const std::map<std::string,std::string>& arguments);
 			void HandleTimetableSave(const std::map<std::string,std::string>& arguments);
@@ -81,8 +81,5 @@ namespace Server { namespace Web
 				std::vector<DataModel::Timetable::Condition>& conditions);
 			static const char* WeekdayName(const unsigned char weekday);
 			static std::string WeekdaysText(const unsigned char weekdays);
-
-			Manager& manager;
-			WebClient& client;
 	};
 }} // namespace Server::Web

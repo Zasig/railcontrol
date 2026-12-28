@@ -56,107 +56,83 @@ namespace Hardware
 {
 	const std::string HardwareHandler::Unknown = Languages::GetText(Languages::TextUnknownHardware);
 
-	void HardwareHandler::Init()
+	HardwareInterface* HardwareHandler::CreateInstance(const HardwareParams* hardwareParams)
 	{
-		const HardwareType type = params.GetHardwareType();
+		const HardwareType type = hardwareParams->GetHardwareType();
 		switch(type)
 		{
 			case HardwareTypeVirtual:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new Virtual(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new Virtual(hardwareParams));
 
 			case HardwareTypeCS2Udp:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new CS2Udp(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new CS2Udp(hardwareParams));
 
 			case HardwareTypeM6051:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new M6051(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new M6051(hardwareParams));
 
 			case HardwareTypeOpenDcc:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new OpenDcc(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new OpenDcc(hardwareParams));
 
 			case HardwareTypeHsi88:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new Hsi88(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new Hsi88(hardwareParams));
 
 			case HardwareTypeZ21:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new Z21(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new Z21(hardwareParams));
 
 			case HardwareTypeCcSchnitte:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new CcSchnitte(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new CcSchnitte(hardwareParams));
 
 			case HardwareTypeEcos:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new Ecos(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new Ecos(hardwareParams));
 
 			case HardwareTypeCS2Tcp:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new CS2Tcp(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new CS2Tcp(hardwareParams));
 
 			case HardwareTypeIntellibox:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new Intellibox(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new Intellibox(hardwareParams));
 
 			case HardwareTypeMasterControl:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new MasterControl(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new MasterControl(hardwareParams));
 
 			case HardwareTypeTwinCenter:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new TwinCenter(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new TwinCenter(hardwareParams));
 
 			case HardwareTypeMasterControl2:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new MasterControl2(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new MasterControl2(hardwareParams));
 
 			case HardwareTypeRedBox:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new RedBox(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new RedBox(hardwareParams));
 
 			case HardwareTypeRektor:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new Rektor(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new Rektor(hardwareParams));
 
 			case HardwareTypeDR5000:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new DR5000(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new DR5000(hardwareParams));
 
 			case HardwareTypeCS1:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new CS1(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new CS1(hardwareParams));
 
 			case HardwareTypeDccPpExTcp:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new DccPpExTcp(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new DccPpExTcp(hardwareParams));
 
 			case HardwareTypeDccPpExSerial:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new DccPpExSerial(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new DccPpExSerial(hardwareParams));
 
 			case HardwareTypeIntellibox2:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new Intellibox2(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new Intellibox2(hardwareParams));
 
 			case HardwareTypeLocoNetAdapter63120:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new LocoNetAdapter63120(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new LocoNetAdapter63120(hardwareParams));
 
 			case HardwareTypeLocoNetAdapter63820:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new LocoNetAdapter63820(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new LocoNetAdapter63820(hardwareParams));
 
 			case HardwareTypeSystemControl7:
-				instance = reinterpret_cast<Hardware::HardwareInterface*>(new SystemControl7(&params));
-				return;
+				return reinterpret_cast<Hardware::HardwareInterface*>(new SystemControl7(hardwareParams));
 
 			case HardwareTypeNone:
 			default:
-				instance = nullptr;
-				return;
+				return nullptr;
 		}
 	}
 
@@ -171,90 +147,79 @@ namespace Hardware
 		instance = nullptr;
 	}
 
+	void HardwareHandler::JoinRestartThread()
+	{
+		if (restartThread.joinable())
+		{
+			restartThread.join();
+		}
+	}
+
 	void HardwareHandler::CheckHealth()
 	{
 		std::lock_guard<std::mutex> guard(handlerMutex);
-		if (instance)
+		if (restartRunning)
 		{
-			if (!instance->NeedsRestart())
-			{
-				return;
-			}
-			HardwareInterface* oldInstance = instance;
-			instance = nullptr;
-			Utils::Utils::SleepForMilliseconds(1);
+			// a restart is already running in the background
+			return;
+		}
+
+		// the previous restart thread has finished, clean it up
+		JoinRestartThread();
+
+		if (instance && !instance->NeedsRestart())
+		{
+			return;
+		}
+
+		// Restart in the background, so that the caller (which holds the control mutex of the manager)
+		// is not blocked while connecting to the control (which can take several seconds).
+		restartRunning = true;
+		restartThread = std::thread(&HardwareHandler::RestartWorker, this);
+	}
+
+	void HardwareHandler::RestartWorker()
+	{
+		Utils::Utils::SetThreadName("Control Restart");
+
+		// Detach and close the old instance BEFORE creating the new one.
+		// Otherwise serial ports (e.g. /dev/ttyUSB0 for CC-Schnitte) stay open in the old instance
+		// while the new instance opens and reads from the same port simultaneously, preventing
+		// clean USB/Gleisbox reconnects.
+		HardwareInterface* oldInstance = instance;
+		instance = nullptr;
+
+		if (oldInstance)
+		{
+			// give calls that are still running on the old instance time to finish
+			Utils::Utils::SleepForMilliseconds(1000);
 			delete(oldInstance);
 		}
-		Init();
-		Start();
-	}
 
-	const std::string& HardwareHandler::GetName() const
-	{
-		if (!instance)
+		HardwareInterface* newInstance = CreateInstance(&params);
+		if (newInstance)
 		{
-			return Unknown;
-		}
-		return instance->GetFullName();
-	}
-
-	const std::string& HardwareHandler::GetShortName() const
-	{
-		if (!instance)
-		{
-			return Unknown;
-		}
-		return instance->GetShortName();
-	}
-
-	Hardware::Capabilities HardwareHandler::GetCapabilities() const
-	{
-		if (!instance)
-		{
-			return Hardware::CapabilityNone;
+			newInstance->Start();
 		}
 
-		return instance->GetCapabilities();
+		instance = newInstance;
+		restartRunning = false;
 	}
 
-	void HardwareHandler::LocoProtocols(std::vector<Protocol>& protocols) const
+	void HardwareHandler::Init()
 	{
-		if (!instance)
+		instance = CreateInstance(&params);
+
+		// read once, the values only depend on the hardware type (ReInit calls Init again)
+		capabilities = Hardware::CapabilityNone;
+		locoProtocols.clear();
+		accessoryProtocols.clear();
+		if (instance)
 		{
-			protocols.push_back(ProtocolNone);
-			return;
+			capabilities = instance->GetCapabilities();
+			instance->GetLocoProtocols(locoProtocols);
+			instance->GetAccessoryProtocols(accessoryProtocols);
 		}
-
-		instance->GetLocoProtocols(protocols);
-	}
-
-	bool HardwareHandler::LocoProtocolSupported(Protocol protocol) const
-	{
-		if (!instance)
-		{
-			return false;
-		}
-		return instance->LocoProtocolSupported(protocol);
-	}
-
-	void HardwareHandler::AccessoryProtocols(std::vector<Protocol>& protocols) const
-	{
-		if (!instance)
-		{
-			protocols.push_back(ProtocolNone);
-			return;
-		}
-
-		instance->GetAccessoryProtocols(protocols);
-	}
-
-	bool HardwareHandler::AccessoryProtocolSupported(Protocol protocol) const
-	{
-		if (!instance)
-		{
-			return false;
-		}
-		return instance->AccessoryProtocolSupported(protocol);
 	}
 
 	void HardwareHandler::Booster(const ControlType controlType, const BoosterState status)
@@ -344,14 +309,35 @@ namespace Hardware
 		{
 			return;
 		}
-		instance->SetLocoIdOfMatchKey(locoId, matchKey);
+
+		// LocoSettings is called for every control. Only link the matchKey
+		// if the loco really belongs to this control. Otherwise only remove
+		// an eventually existing old link of this loco.
+		Manager* manager = params.GetManager();
+		const DataModel::Loco* loco = (manager ? manager->GetLocoByMatchKey(GetControlID(), matchKey) : nullptr);
+		if (loco && (loco->GetID() == locoId))
+		{
+			instance->SetLocoIdOfMatchKey(locoId, matchKey);
+			return;
+		}
+
+		// remove all links of locoId on this control without linking a new entry
+		instance->SetLocoIdOfMatchKey(locoId, std::string());
 	}
 
-	void HardwareHandler::LocoDelete(__attribute__((unused)) const LocoID locoID,
+	void HardwareHandler::LocoDelete(const LocoID locoID,
 		__attribute__((unused)) const std::string& name,
 		const std::string& matchKey)
 	{
 		if (!instance)
+		{
+			return;
+		}
+
+		// LocoDelete is called for every control. Only unlink the entry
+		// if it is linked to the deleted loco.
+		const DataModel::LocoConfig cacheEntry = instance->GetLocoByMatchKey(matchKey);
+		if (cacheEntry.GetLocoID() != locoID)
 		{
 			return;
 		}
@@ -606,7 +592,7 @@ namespace Hardware
 
 	void HardwareHandler::ProgramReadMfx(const Address address)
 	{
-		if ((!instance))
+		if (!instance)
 		{
 			return;
 		}
@@ -696,9 +682,9 @@ namespace Hardware
 		{
 			const Hardware::LocoCacheEntry& loco = entry.second;
 			if ((loco.GetType() != LocoTypeLoco)
-				&& (loco.GetLocoID() != LocoNone)
-				&& (loco.GetMatchKey().size())
-				&& (loco.GetMatchKey() != matchKey))
+				|| ((loco.GetLocoID() != LocoNone)
+					&& (loco.GetMatchKey().size())
+					&& (loco.GetMatchKey() != matchKey)))
 			{
 				continue;
 			}
@@ -752,9 +738,9 @@ namespace Hardware
 		{
 			const Hardware::LocoCacheEntry& loco = entry.second;
 			if ((loco.GetType() != LocoTypeMultipleUnit)
-				&& (loco.GetLocoID() != LocoNone)
-				&& (loco.GetMatchKey().size())
-				&& (loco.GetMatchKey() != matchKey))
+				|| ((loco.GetLocoID() != LocoNone)
+					&& (loco.GetMatchKey().size())
+					&& (loco.GetMatchKey() != matchKey)))
 			{
 				continue;
 			}

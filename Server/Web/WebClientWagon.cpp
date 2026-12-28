@@ -33,7 +33,7 @@ along with RailControl; see the file LICENCE. If not see
 #include "Server/Web/HtmlTagInputImageWithLabel.h"
 #include "Server/Web/HtmlTagInputIntegerWithLabel.h"
 #include "Server/Web/HtmlTagInputTextWithLabel.h"
-#include "Server/Web/WebClient.h"
+#include "Server/Web/WebClientReply.h"
 #include "Server/Web/WebClientStatic.h"
 #include "Server/Web/WebClientWagon.h"
 
@@ -94,15 +94,15 @@ namespace Server { namespace Web
 		string result;
 		if (!manager.WagonSave(wagonID, name, length, trainType, image, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
 		if (!imageScaled)
 		{
-			client.ReplyResponse(WebClient::ResponseWarning, Languages::TextWagonSavedImageNotScaled, name);
+			client.ReplyResponse(WebClientReply::ResponseWarning, Languages::TextWagonSavedImageNotScaled, name);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextWagonSaved, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextWagonSaved, name);
 	}
 
 	void WebClientWagon::HandleWagonList()
@@ -157,16 +157,25 @@ namespace Server { namespace Web
 		const Wagon* wagon = manager.GetWagon(wagonID);
 		if (!wagon)
 		{
-			client.ReplyResponse(WebClient::ResponseError, Languages::TextWagonDoesNotExist);
+			client.ReplyResponse(WebClientReply::ResponseError, Languages::TextWagonDoesNotExist);
 			return;
 		}
 		const string name = wagon->GetName();
 		string result;
 		if (!manager.WagonDelete(wagonID, result))
 		{
-			client.ReplyResponse(WebClient::ResponseError, result);
+			client.ReplyResponse(WebClientReply::ResponseError, result);
 			return;
 		}
-		client.ReplyResponse(WebClient::ResponseInfo, Languages::TextWagonDeleted, name);
+		client.ReplyResponse(WebClientReply::ResponseInfo, Languages::TextWagonDeleted, name);
+	}
+
+	void WebClientWagon::RegisterCommands(WebClientCommands& commands)
+	{
+		commands.Add("wagonlist", [this](const Arguments&) { HandleWagonList(); });
+		commands.Add("wagonedit", [this](const Arguments& arguments) { HandleWagonEdit(arguments); });
+		commands.AddWithPostFile("wagonsave", [this](const Arguments& arguments, const string& postFile) { HandleWagonSave(arguments, postFile); });
+		commands.Add("wagonaskdelete", [this](const Arguments& arguments) { HandleWagonAskDelete(arguments); });
+		commands.Add("wagondelete", [this](const Arguments& arguments) { HandleWagonDelete(arguments); });
 	}
 }} // namespace Server::Web

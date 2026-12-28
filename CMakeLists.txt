@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.14)
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/.git")
 	find_package(Git QUIET)
@@ -309,16 +309,41 @@ Server/Web/ResponseHtmlNotFound.cpp
 Server/Web/ResponseHtmlNotFound.h
 Server/Web/ResponseHtmlNotImplemented.cpp
 Server/Web/ResponseHtmlNotImplemented.h
+Server/Web/WebClientAccessory.cpp
+Server/Web/WebClientAccessory.h
+Server/Web/WebClientBase.h
 Server/Web/WebClientCluster.cpp
 Server/Web/WebClientCluster.h
+Server/Web/WebClientCommands.h
+Server/Web/WebClientControl.cpp
+Server/Web/WebClientControl.h
 Server/Web/WebClientCounter.cpp
 Server/Web/WebClientCounter.h
+Server/Web/WebClientFeedback.cpp
+Server/Web/WebClientFeedback.h
+Server/Web/WebClientFirmware.cpp
+Server/Web/WebClientFirmware.h
+Server/Web/WebClientHtml.cpp
+Server/Web/WebClientHtml.h
+Server/Web/WebClientLayer.cpp
+Server/Web/WebClientLayer.h
+Server/Web/WebClientLoco.cpp
+Server/Web/WebClientLoco.h
+Server/Web/WebClientMultipleUnit.cpp
+Server/Web/WebClientMultipleUnit.h
+Server/Web/WebClientProgram.cpp
+Server/Web/WebClientProgram.h
+Server/Web/WebClientReply.h
 Server/Web/WebClientRoute.cpp
 Server/Web/WebClientRoute.h
+Server/Web/WebClientSettings.cpp
+Server/Web/WebClientSettings.h
 Server/Web/WebClientSignal.cpp
 Server/Web/WebClientSignal.h
 Server/Web/WebClientStatic.cpp
 Server/Web/WebClientStatic.h
+Server/Web/WebClientSwitch.cpp
+Server/Web/WebClientSwitch.h
 Server/Web/WebClientText.cpp
 Server/Web/WebClientTimetable.cpp
 Server/Web/WebClientText.h
@@ -335,6 +360,8 @@ Server/Web/WebClientJourney.h
 Server/Web/WebClientMacro.h
 Server/Web/WebClientProfile.h
 Server/Web/WebClientWagon.h
+Server/Web/WebClientWdpImport.cpp
+Server/Web/WebClientWdpImport.h
 Server/Web/WebServer.cpp
 Server/Web/WebServer.h
 Server/Z21/Z21Client.cpp
@@ -355,6 +382,8 @@ Utils/Integer.cpp
 Utils/Integer.h
 Utils/Network.cpp
 Utils/Network.h
+Utils/QrCode.cpp
+Utils/QrCode.h
 Utils/ThreadSafeQueue.h
 Utils/Backtrace.cpp
 Utils/Backtrace.h
@@ -366,21 +395,32 @@ ${CMAKE_CURRENT_BINARY_DIR}/Version.cpp
 Version.h
 )
 
-find_package(SQLite3 REQUIRED)
-if(TARGET SQLite::SQLite3)
-	target_link_libraries(${PROJECT_NAME} PRIVATE SQLite::SQLite3)
+find_package(SQLite3)
+if(NOT SQLite3_FOUND)
+	message(FATAL_ERROR
+		"SQLite3 (library and headers) not found. Please install the SQLite3 development package:\n"
+		"  Cygwin:        libsqlite3-devel\n"
+		"  Debian/Ubuntu: libsqlite3-dev\n"
+		"  Fedora:        sqlite-devel\n"
+		"  macOS (brew):  sqlite\n"
+		"Or point CMake to it with -DSQLite3_INCLUDE_DIR=<dir> -DSQLite3_LIBRARY=<file>")
+endif()
+if(TARGET SQLite3::SQLite3)
+	target_link_libraries(${PROJECT_NAME} PRIVATE SQLite3::SQLite3)
 else()
-	target_include_directories(${PROJECT_NAME} PRIVATE ${SQLite3_INCLUDE_DIRS})
-	target_link_libraries(${PROJECT_NAME} PRIVATE ${SQLite3_LIBRARIES})
+	target_link_libraries(${PROJECT_NAME} PRIVATE SQLite::SQLite3)
 endif()
 
-find_package(ZLIB REQUIRED)
-if(TARGET ZLIB::ZLIB)
-	target_link_libraries(${PROJECT_NAME} PRIVATE ZLIB::ZLIB)
-else()
-	target_include_directories(${PROJECT_NAME} PRIVATE ${ZLIB_INCLUDE_DIRS})
-	target_link_libraries(${PROJECT_NAME} PRIVATE ${ZLIB_LIBRARIES})
+find_package(ZLIB)
+if(NOT ZLIB_FOUND)
+	message(FATAL_ERROR
+		"ZLIB (library and headers) not found. Please install the zlib development package:\n"
+		"  Cygwin:        zlib-devel\n"
+		"  Debian/Ubuntu: zlib1g-dev\n"
+		"  Fedora:        zlib-devel\n"
+		"Or point CMake to it with -DZLIB_ROOT=<dir>")
 endif()
+target_link_libraries(${PROJECT_NAME} PRIVATE ZLIB::ZLIB)
 
 set(CMAKE_SHARED_LIBRARY_LINK_CXX_FLAGS "")
 set(CMAKE_CXX_STANDARD 11)
@@ -439,9 +479,15 @@ endif()
 
 set(DOC_DE
 	Documentation/de/index.md
-	Documentation/de/startup-arguments.md
+	Documentation/de/supported_controls.md
+	Documentation/de/support.md
+	Documentation/de/install.md
+	Documentation/de/start_stop.md
+	Documentation/de/main_functions.md
 	Documentation/de/general-settings.md
+	Documentation/de/programmer.md
 	Documentation/de/config-controls.md
+	Documentation/de/supported_controls.md
 	Documentation/de/control-cc-schnitte.md
 	Documentation/de/control-twincenter.md
 	Documentation/de/control-hsi88.md
@@ -468,11 +514,14 @@ set(DOC_DE
 	Documentation/de/config-texts.md
 	Documentation/de/config-counter.md
 	Documentation/de/automatic.md
+	Documentation/de/support.md
+	Documentation/de/legal_notice.md
 )
 
 set(DOCDATA_DE
+	${PROJECT_SOURCE_DIR}/Documentation/de/accessoryedit_main_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/accessoryedit_position_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/config_layers_de.png
-	${PROJECT_SOURCE_DIR}/Documentation/de/control_list_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/counter_basics_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/counter_position_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/cs2_config_can_de.png
@@ -495,12 +544,17 @@ set(DOCDATA_DE
 	${PROJECT_SOURCE_DIR}/Documentation/de/routes_automode_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/routes_basics_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/routes_position_de.png
-	${PROJECT_SOURCE_DIR}/Documentation/de/settings_de.png
-	${PROJECT_SOURCE_DIR}/Documentation/de/signals_addresses_de.png
-	${PROJECT_SOURCE_DIR}/Documentation/de/signals_basics_de.png
-	${PROJECT_SOURCE_DIR}/Documentation/de/signals_position_de.png
-	${PROJECT_SOURCE_DIR}/Documentation/de/switches_basics_de.png
-	${PROJECT_SOURCE_DIR}/Documentation/de/switches_position_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/settings_accessory_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/settings_automode_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/settings_basics_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/settings_database_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/settings_feedback_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/settings_startup_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/signaledit_addresses_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/signaledit_main_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/signaledit_position_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/switchedit_main_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/switchedit_position_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/texts_basics_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/texts_position_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/tracks_automode_de.png
@@ -508,13 +562,20 @@ set(DOCDATA_DE
 	${PROJECT_SOURCE_DIR}/Documentation/de/tracks_feedbacks_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/track_signals_de.png
 	${PROJECT_SOURCE_DIR}/Documentation/de/tracks_position_de.png
+	${PROJECT_SOURCE_DIR}/Documentation/de/virtual_config_de.png
 )
 
 set(DOC_EN
 	Documentation/en/index.md
-	Documentation/en/startup-arguments.md
+	Documentation/en/supported_controls.md
+	Documentation/en/support.md
+	Documentation/en/install.md
+	Documentation/en/start_stop.md
+	Documentation/en/main_functions.md
 	Documentation/en/general-settings.md
+	Documentation/en/programmer.md
 	Documentation/en/config-controls.md
+	Documentation/en/supported_controls.md
 	Documentation/en/control-cc-schnitte.md
 	Documentation/en/control-twincenter.md
 	Documentation/en/control-hsi88.md
@@ -541,10 +602,13 @@ set(DOC_EN
 	Documentation/en/config-texts.md
 	Documentation/en/config-counter.md
 	Documentation/en/automatic.md
+	Documentation/en/support.md
+	Documentation/en/legal_notice.md
 )
 set(DOCDATA_EN
+	${PROJECT_SOURCE_DIR}/Documentation/en/accessoryedit_main_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/accessoryedit_position_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/config_layers_en.png
-	${PROJECT_SOURCE_DIR}/Documentation/en/control_list_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/counter_basics_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/counter_position_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/cs2_tcp_config_en.png
@@ -565,12 +629,17 @@ set(DOCDATA_EN
 	${PROJECT_SOURCE_DIR}/Documentation/en/routes_automode_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/routes_basics_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/routes_position_en.png
-	${PROJECT_SOURCE_DIR}/Documentation/en/settings_en.png
-	${PROJECT_SOURCE_DIR}/Documentation/en/signals_addresses_en.png
-	${PROJECT_SOURCE_DIR}/Documentation/en/signals_basics_en.png
-	${PROJECT_SOURCE_DIR}/Documentation/en/signals_position_en.png
-	${PROJECT_SOURCE_DIR}/Documentation/en/switches_basics_en.png
-	${PROJECT_SOURCE_DIR}/Documentation/en/switches_position_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/settings_accessory_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/settings_automode_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/settings_basics_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/settings_database_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/settings_feedback_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/settings_startup_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/signaledit_addresses_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/signaledit_main_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/signaledit_position_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/switchedit_main_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/switchedit_position_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/texts_basics_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/texts_position_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/tracks_automode_en.png
@@ -578,13 +647,20 @@ set(DOCDATA_EN
 	${PROJECT_SOURCE_DIR}/Documentation/en/tracks_feedbacks_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/track_signals_en.png
 	${PROJECT_SOURCE_DIR}/Documentation/en/tracks_position_en.png
+	${PROJECT_SOURCE_DIR}/Documentation/en/virtual_config_en.png
 )
 
 set(DOC_ES
 	Documentation/es/index.md
-	Documentation/es/startup-arguments.md
+	Documentation/es/supported_controls.md
+	Documentation/es/support.md
+	Documentation/es/install.md
+	Documentation/es/start_stop.md
+	Documentation/es/main_functions.md
 	Documentation/es/general-settings.md
+	Documentation/es/programmer.md
 	Documentation/es/config-controls.md
+	Documentation/es/supported_controls.md
 	Documentation/es/control-cc-schnitte.md
 	Documentation/es/control-twincenter.md
 	Documentation/es/control-hsi88.md
@@ -611,10 +687,13 @@ set(DOC_ES
 	Documentation/es/config-texts.md
 	Documentation/es/config-counter.md
 	Documentation/es/automatic.md
+	Documentation/es/support.md
+	Documentation/es/legal_notice.md
 )
 set(DOCDATA_ES
+	${PROJECT_SOURCE_DIR}/Documentation/es/accessoryedit_main_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/accessoryedit_position_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/config_layers_es.png
-	${PROJECT_SOURCE_DIR}/Documentation/es/control_list_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/counter_basics_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/counter_position_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/cs2_tcp_config_es.png
@@ -635,12 +714,17 @@ set(DOCDATA_ES
 	${PROJECT_SOURCE_DIR}/Documentation/es/routes_automode_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/routes_basics_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/routes_position_es.png
-	${PROJECT_SOURCE_DIR}/Documentation/es/settings_es.png
-	${PROJECT_SOURCE_DIR}/Documentation/es/signals_addresses_es.png
-	${PROJECT_SOURCE_DIR}/Documentation/es/signals_basics_es.png
-	${PROJECT_SOURCE_DIR}/Documentation/es/signals_position_es.png
-	${PROJECT_SOURCE_DIR}/Documentation/es/switches_basics_es.png
-	${PROJECT_SOURCE_DIR}/Documentation/es/switches_position_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/settings_accessory_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/settings_automode_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/settings_basics_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/settings_database_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/settings_feedback_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/settings_startup_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/signaledit_addresses_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/signaledit_main_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/signaledit_position_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/switchedit_main_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/switchedit_position_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/texts_basics_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/texts_position_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/tracks_automode_es.png
@@ -648,6 +732,7 @@ set(DOCDATA_ES
 	${PROJECT_SOURCE_DIR}/Documentation/es/tracks_feedbacks_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/track_signals_es.png
 	${PROJECT_SOURCE_DIR}/Documentation/es/tracks_position_es.png
+	${PROJECT_SOURCE_DIR}/Documentation/es/virtual_config_es.png
 )
 
 set(DOCDATA
@@ -714,6 +799,8 @@ add_custom_command(
 		--metadata-file=Documentation/de/metadata.yaml
 		--output=${OUTPUT_HTML_DE_INDEX_PANDOC} ${DOC_DE}
 	DEPENDS ${DOC_DE}
+		Documentation/de/metadata.yaml
+		Documentation/template.html
 	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 	COMMENT "Generating German HTML documentation"
 	VERBATIM
@@ -726,6 +813,8 @@ add_custom_command(
 		--metadata-file=Documentation/en/metadata.yaml
 		--output=${OUTPUT_HTML_EN_INDEX_PANDOC} ${DOC_EN}
 	DEPENDS ${DOC_EN}
+		Documentation/en/metadata.yaml
+		Documentation/template.html
 	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 	COMMENT "Generating English HTML documentation"
 	VERBATIM
@@ -738,36 +827,22 @@ add_custom_command(
 		--metadata-file=Documentation/es/metadata.yaml
 		--output=${OUTPUT_HTML_ES_INDEX_PANDOC} ${DOC_ES}
 	DEPENDS ${DOC_ES}
+		Documentation/es/metadata.yaml
+		Documentation/template.html
 	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 	COMMENT "Generating Spanish HTML documentation"
 	VERBATIM
 )
 
 if(PANDOC_EXECUTABLE)
-	install(DIRECTORY ${OUTPUT_HTML}/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/html)
-	add_custom_target(doc ALL
+	install(DIRECTORY ${OUTPUT_HTML}/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/html OPTIONAL)
+	add_custom_target(doc
 		DEPENDS docdata
 			${OUTPUT_HTML_DE_INDEX}
 			${OUTPUT_HTML_EN_INDEX}
 			${OUTPUT_HTML_ES_INDEX}
 	)
 endif()
-
-add_custom_target(doc-for-web
-	DEPENDS doc
-)
-
-add_custom_command(TARGET doc-for-web POST_BUILD
-	COMMAND ${CMAKE_COMMAND} -E copy_directory
-		${PROJECT_SOURCE_DIR}/Documentation/de/documentation-de
-		${PROJECT_BINARY_DIR}/doc/de/documentation-de
-	COMMAND ${CMAKE_COMMAND} -E copy_directory
-		${PROJECT_SOURCE_DIR}/Documentation/en/documentation-en
-		${PROJECT_BINARY_DIR}/doc/en/documentation-en
-	COMMAND ${CMAKE_COMMAND} -E copy_directory
-		${PROJECT_SOURCE_DIR}/Documentation/es/documentation-es
-		${PROJECT_BINARY_DIR}/doc/es/documentation-es
-)
 
 include(CTest)
 add_test(NAME pytest COMMAND pytest -vv ${CMAKE_SOURCE_DIR}/tests)

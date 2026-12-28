@@ -175,7 +175,9 @@ namespace Server { namespace Web
 		return hardwareList;
 	}
 
-	HtmlTag WebClientStatic::HtmlTagProtocol(const map<string,Protocol>& protocolMap, const Protocol selectedProtocol)
+	HtmlTag WebClientStatic::HtmlTagProtocol(const map<string,Protocol>& protocolMap,
+		const Protocol selectedProtocol,
+		const string& onchange)
 	{
 		size_t mapSize = protocolMap.size();
 		switch (mapSize)
@@ -187,10 +189,17 @@ namespace Server { namespace Web
 				return HtmlTagInputHidden("protocol", std::to_string(protocolMap.begin()->second));
 
 			default:
+			{
 				HtmlTag content;
 				content.AddChildTag(HtmlTagLabel(Languages::TextProtocol, "protocol"));
-				content.AddChildTag(HtmlTagSelect("protocol", protocolMap, selectedProtocol));
+				HtmlTagSelect select("protocol", protocolMap, selectedProtocol);
+				if (onchange.size() > 0)
+				{
+					select.AddAttribute("onchange", onchange);
+				}
+				content.AddChildTag(select);
 				return content;
+			}
 		}
 	}
 
@@ -199,7 +208,10 @@ namespace Server { namespace Web
 		const AddressPort port)
 	{
 		HtmlTag content;
-		content.AddChildTag(HtmlTagInputIntegerWithLabel("address", Languages::TextAddress, address, 1, 2044));
+		HtmlTagInputIntegerWithLabel addressTag("address", Languages::TextAddress, address, 1, 2044);
+		addressTag.AddAttribute("onchange", "checkAccessoryAddress();");
+		addressTag.AddAttribute("onkeyup", "checkAccessoryAddress();");
+		content.AddChildTag(addressTag);
 		switch (type & DataModel::AccessoryTypeConnectionMask)
 		{
 			case DataModel::AccessoryTypeOnPush:
@@ -296,7 +308,7 @@ namespace Server { namespace Web
 		map<DataModel::Loco::NrOfTracksToReserve,string> options;
 		options[DataModel::Loco::ReserveOne] = "1";
 		options[DataModel::Loco::ReserveTwo] = "2";
-		return HtmlTagSelectWithLabel("nroftrackstoreserve", Languages::TextNrOfTracksToReserve, options, nrOfTracksToReserve);
+		return HtmlTagSelectWithLabel("nroftrackstoreserve", Languages::TextNrOfRoutesToReserve, options, nrOfTracksToReserve);
 	}
 
 	HtmlTag WebClientStatic::HtmlTagLogLevel()
@@ -694,39 +706,5 @@ namespace Server { namespace Web
 		automodeContent.AddChildTag(HtmlTagInputIntegerWithLabel("reducedspeed", Languages::TextReducedSpeed, reducedSpeed, 0, MaxSpeed));
 		automodeContent.AddChildTag(HtmlTagInputIntegerWithLabel("creepingspeed", Languages::TextCreepingSpeed, creepingSpeed, 0, MaxSpeed));
 		return automodeContent;
-	}
-
-	vector<DataModel::Relation*> WebClientStatic::ConvertSlaveIDVectorToRelation(Manager& manager,
-		const MultipleUnitID multipleUnitID,
-		const vector<LocoID>& slaveIDs)
-	{
-		vector<DataModel::Relation*> slaves;
-		Priority priority = 1;
-		for (auto const & slaveID : slaveIDs)
-		{
-			slaves.push_back(new Relation(&manager,
-				ObjectIdentifier(ObjectTypeMultipleUnit, multipleUnitID),
-				ObjectIdentifier(ObjectTypeLoco, slaveID),
-				Relation::RelationTypeMultipleUnitLoco,
-				priority++));
-		}
-		return slaves;
-	}
-
-	vector<DataModel::Relation*> WebClientStatic::ConvertWagonIDVectorToRelation(Manager& manager,
-		const MultipleUnitID multipleUnitID,
-		const vector<WagonID>& wagonIDs)
-	{
-		vector<DataModel::Relation*> wagons;
-		Priority priority = 1;
-		for (auto const & wagonID : wagonIDs)
-		{
-			wagons.push_back(new Relation(&manager,
-				ObjectIdentifier(ObjectTypeMultipleUnit, multipleUnitID),
-				ObjectIdentifier(ObjectTypeWagon, wagonID),
-				Relation::RelationTypeMultipleUnitWagon,
-				priority++));
-		}
-		return wagons;
 	}
 }} // namespace Server::Web
